@@ -7,10 +7,12 @@ FastAPI runs sync routes on a thread pool.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 import sqlite3
 import threading
@@ -27,7 +29,7 @@ CREATE TABLE IF NOT EXISTS imports (
   rows_total INTEGER NOT NULL, rows_new INTEGER NOT NULL, first_date TEXT, last_date TEXT);
 CREATE TABLE IF NOT EXISTS categories (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, grp TEXT NOT NULL DEFAULT 'Other',
-  color TEXT NOT NULL DEFAULT '#8a8f98', excluded INTEGER NOT NULL DEFAULT 0);
+  color TEXT NOT NULL DEFAULT '#8a8f98', excluded INTEGER NOT NULL DEFAULT 0, role TEXT);
 CREATE TABLE IF NOT EXISTS transactions (
   id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE,
   import_id INTEGER NOT NULL REFERENCES imports(id) ON DELETE CASCADE,
@@ -47,7 +49,7 @@ CREATE TABLE IF NOT EXISTS rules (
   category_id INTEGER REFERENCES categories(id) ON DELETE CASCADE, tags TEXT NOT NULL DEFAULT '[]',
   position INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS recurring_status (
-  key TEXT PRIMARY KEY, status TEXT NOT NULL, transaction_ids TEXT NOT NULL DEFAULT '[]');
+  key TEXT PRIMARY KEY, status TEXT NOT NULL, fingerprints TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS accounts (
   key TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'checking', bank TEXT NOT NULL DEFAULT '');
@@ -97,13 +99,54 @@ class Store:
         self.path = path
         self._lock = threading.RLock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._db.row_factory = sqlite3.Row
-        self._db.executescript(SCHEMA)
-        self._seed()
-        self._migrate()
+        try:
+            self._db.row_factory = sqlite3.Row
+            self._db.executescript(SCHEMA)
+            self._seed()
+            self._migrate()
+        except BaseException:
+            # An open handle keeps Windows from deleting a file the owner chose but cannot use.
+            self._db.close()
+            raise
 
     def close(self):
         self._db.close()
+
+    def use(self, path: Path, keep: Callable[[], None]) -> None:
+        """Continue on the database at `path`; `keep` then saves that choice. If either fails, the
+        current file stays in use. Every other request waits on the lock until this returns."""
+        with self._lock:
+            opened = Store(path)
+            previous, old_path = self._db, self.path
+            self._db, self.path = opened._db, path
+            try:
+                keep()
+            except BaseException:
+                self._db.close()
+                self._db, self.path = previous, old_path
+                raise
+            previous.close()
+
+    def move_to(self, path: Path, keep: Callable[[], None]) -> None:
+        """Copy the database to the new file `path`, continue on the copy and delete the old file.
+        Until the copy is in use and `keep` has saved the choice, the old file stays untouched."""
+        with self._lock:
+            old_path = self.path
+            try:
+                copy = sqlite3.connect(path)
+                try:
+                    # The backup API copies a consistent snapshot even of a database in use.
+                    self._db.backup(copy)
+                    problem = copy.execute("PRAGMA integrity_check").fetchone()[0]
+                finally:
+                    copy.close()
+                if problem != "ok":
+                    raise sqlite3.DatabaseError(f"The copy in {path.parent} is damaged: {problem}")
+                self.use(path, keep)
+            except BaseException:
+                remove_database(path)
+                raise
+            remove_database(old_path)
 
     @contextmanager
     def transaction(self):
@@ -125,8 +168,8 @@ class Store:
             return
         with self.transaction() as db:
             for name, group, color, excluded in defaults.CATEGORIES:
-                db.execute("INSERT OR IGNORE INTO categories (name, grp, color, excluded) VALUES (?, ?, ?, ?)",
-                           (name, group, color, int(excluded)))
+                db.execute("INSERT OR IGNORE INTO categories (name, grp, color, excluded, role) VALUES (?, ?, ?, ?, ?)",
+                           (name, group, color, int(excluded), defaults.ROLES.get(name)))
             ids = {row["name"]: row["id"] for row in db.execute("SELECT id, name FROM categories")}
             for position, (category, field, pattern, direction) in enumerate(defaults.RULES):
                 db.execute("INSERT INTO rules (pattern, field, direction, category_id, position) VALUES (?, ?, ?, ?, ?)",
@@ -139,23 +182,40 @@ class Store:
             # Before the accounts table, every account was a checking account named in its bookings.
             db.execute("INSERT OR IGNORE INTO accounts (key, name, kind) "
                        "SELECT account_iban, MAX(account_name), 'checking' FROM transactions GROUP BY account_iban")
+            if "role" not in table_columns(db, "categories"):
+                db.execute("ALTER TABLE categories ADD COLUMN role TEXT")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS categories_role ON categories(role)")
             if not db.execute("SELECT 1 FROM meta WHERE key = 'card_settlement'").fetchone():
                 name, group, color, excluded = defaults.CARD_SETTLEMENT_CATEGORY
-                db.execute("INSERT OR IGNORE INTO categories (name, grp, color, excluded) VALUES (?, ?, ?, ?)",
-                           (name, group, color, int(excluded)))
+                db.execute("INSERT OR IGNORE INTO categories (name, grp, color, excluded, role) VALUES (?, ?, ?, ?, ?)",
+                           (name, group, color, int(excluded), defaults.ROLES[name]))
                 db.execute("INSERT INTO meta (key, value) VALUES ('card_settlement', '1')")
-            # Recurring statuses keep their bookings, so a status survives its series' key changing.
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(recurring_status)")}
-            if "transaction_ids" not in columns:
-                db.execute("ALTER TABLE recurring_status ADD COLUMN transaction_ids TEXT NOT NULL DEFAULT '[]'")
-            if not db.execute("SELECT 1 FROM meta WHERE key = 'recurring_ids'").fetchone():
-                # A status saved before then takes the bookings of the series that has its key today.
-                current = {series.key: series.transaction_ids for series in recurring.detect(self.stored_transactions())}
-                for (key,) in db.execute("SELECT key FROM recurring_status").fetchall():
-                    if key in current:
-                        db.execute("UPDATE recurring_status SET transaction_ids = ? WHERE key = ?",
-                                   (json.dumps(current[key]), key))
-                db.execute("INSERT INTO meta (key, value) VALUES ('recurring_ids', '1')")
+            if not db.execute("SELECT 1 FROM meta WHERE key = 'category_roles'").fetchone():
+                # Before roles, the app found these categories by their default names. Once only, so
+                # a category the owner later names like a deleted built-in one stays an ordinary one.
+                for name, role in defaults.ROLES.items():
+                    db.execute("UPDATE categories SET role = ? WHERE name = ? AND role IS NULL "
+                               "AND NOT EXISTS (SELECT 1 FROM categories WHERE role = ?)", (role, name, role))
+                db.execute("INSERT INTO meta (key, value) VALUES ('category_roles', '1')")
+            # Recurring statuses keep their bookings, so a status survives its series' key changing. By
+            # fingerprint, not id: SQLite hands a deleted import's ids to the next import's bookings.
+            columns = table_columns(db, "recurring_status")
+            if "fingerprints" not in columns:
+                db.execute("ALTER TABLE recurring_status ADD COLUMN fingerprints TEXT NOT NULL DEFAULT '[]'")
+                if "transaction_ids" in columns:
+                    # The saved ids still name the right bookings now, before any later import reuses them.
+                    db.execute("UPDATE recurring_status SET fingerprints = (SELECT json_group_array(fingerprint) "
+                               "FROM transactions WHERE id IN (SELECT value FROM json_each(transaction_ids)))")
+                    db.execute("ALTER TABLE recurring_status DROP COLUMN transaction_ids")
+                # A status saved before bookings were kept takes those of the series that has its key today.
+                unbooked = [key for (key,) in db.execute("SELECT key FROM recurring_status WHERE fingerprints = '[]'")]
+                if unbooked:
+                    current = {series.key: series.transaction_ids
+                               for series in recurring.detect(self.stored_transactions())}
+                    for key in unbooked:
+                        db.execute("UPDATE recurring_status SET fingerprints = ? WHERE key = ?",
+                                   (json.dumps(self._fingerprints_of(db, current.get(key, []))), key))
+                db.execute("DELETE FROM meta WHERE key = 'recurring_ids'")
 
     # --- imports -----------------------------------------------------------
 
@@ -171,20 +231,22 @@ class Store:
 
     def add_import(self, file_name: str, file_format: str, rows: list[ParsedRow],
                    accounts: list[AccountInfo] = (), choice: AccountChoice | None = None) -> dict:
-        known = self.known_fingerprints([row.fingerprint for row in rows])
-        fresh = [row for row in rows if row.fingerprint not in known]
         dates = sorted(row.booking_date for row in rows)
         with self.transaction() as db:
             cursor = db.execute(
                 "INSERT INTO imports (file_name, imported_at, format, rows_total, rows_new, first_date, last_date) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (file_name, datetime.now().isoformat(timespec="seconds"), file_format, len(rows), len(fresh),
+                (file_name, datetime.now().isoformat(timespec="seconds"), file_format, len(rows), 0,
                  dates[0] if dates else None, dates[-1] if dates else None))
             import_id = cursor.lastrowid
+            # Duplicates are found by the insert itself, inside this transaction: a check read before
+            # it let two overlapping imports both see a booking as new, and the second one failed.
             columns = ("fingerprint", "import_id", *TRANSACTION_COLUMNS)
-            db.executemany(
-                f"INSERT INTO transactions ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
-                [(row.fingerprint, import_id, *(getattr(row, name) for name in TRANSACTION_COLUMNS)) for row in fresh])
+            inserted = db.executemany(
+                f"INSERT INTO transactions ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))}) "
+                "ON CONFLICT (fingerprint) DO NOTHING",
+                [(row.fingerprint, import_id, *(getattr(row, name) for name in TRANSACTION_COLUMNS)) for row in rows])
+            db.execute("UPDATE imports SET rows_new = ? WHERE id = ?", (inserted.rowcount, import_id))
             # A name or kind the owner already chose for an account survives later imports.
             db.executemany("INSERT OR IGNORE INTO accounts (key, name, kind, bank) VALUES (?, ?, ?, ?)",
                            [(account.key, account.name, account.kind, account.bank) for account in accounts])
@@ -353,16 +415,17 @@ class Store:
             return self._derive_rules()
 
     def _derive_rules(self) -> int:
-        rule_set = RuleSet(self.rules())
         own_accounts = {row[0] for row in self.query("SELECT DISTINCT account_iban FROM transactions") if row[0]}
-        internal = self.query("SELECT id FROM categories WHERE name = ?", (defaults.INTERNAL_TRANSFER,))
-        internal_id = internal[0]["id"] if internal else None
-        settlement = self.query("SELECT id FROM categories WHERE name = ?", (defaults.CARD_SETTLEMENT_CATEGORY[0],))
-        settlement_id = settlement[0]["id"] if settlement else internal_id
+        # By role, not name: the owner may rename either category; a deleted one assigns nothing.
+        roles = {row["role"]: row["id"] for row in self.query("SELECT id, role FROM categories WHERE role IS NOT NULL")}
+        internal_id = roles.get(defaults.INTERNAL_TRANSFER_ROLE)
+        settlement_id = roles.get(defaults.CARD_SETTLEMENT_ROLE, internal_id)
         rows = self.query("SELECT id, category_id, category_manual, counterparty, purpose, counterparty_iban, "
-                          "booking_text, amount_cents, account_iban, booking_date FROM transactions")
+                          "booking_text, amount_cents, currency, account_iban, booking_date FROM transactions")
         kinds = {row["key"]: row["kind"] for row in self.query("SELECT key, kind FROM accounts")}
         movements = [SimpleNamespace(**dict(row)) for row in rows]
+        # Built with every booking, so a regex rule too slow for them is skipped whole (rules.RuleSet).
+        rule_set = RuleSet(self.rules(), movements)
         settled = {member for pair in transfers.find_pairs(movements, kinds)
                    for member in (pair.outgoing, pair.incoming)}
         category_updates: list[tuple[int | None, int]] = []
@@ -424,8 +487,15 @@ class Store:
     # --- recurring overrides and housekeeping --------------------------------
 
     def recurring_statuses(self) -> dict[str, recurring.SavedStatus]:
-        return {row["key"]: (row["status"], frozenset(json.loads(row["transaction_ids"])))
-                for row in self.query("SELECT key, status, transaction_ids FROM recurring_status")}
+        """Each saved status with the ids its bookings have now; a deleted booking drops out."""
+        statuses: dict[str, tuple[str, set[int]]] = {}
+        for row in self.query("SELECT recurring_status.key, status, transactions.id FROM recurring_status "
+                              "LEFT JOIN json_each(recurring_status.fingerprints) AS booked "
+                              "LEFT JOIN transactions ON transactions.fingerprint = booked.value"):
+            _, booked = statuses.setdefault(row["key"], (row["status"], set()))
+            if row["id"] is not None:
+                booked.add(row["id"])
+        return {key: (status, frozenset(booked)) for key, (status, booked) in statuses.items()}
 
     def set_recurring_status(self, key: str, status: str, transaction_ids: list[int]):
         """Save the owner's status for the series `key` with its bookings; "auto" drops it."""
@@ -436,8 +506,14 @@ class Store:
             stale = [(saved,) for saved, (_, booked) in self.recurring_statuses().items() if saved == key or booked & ids]
             db.executemany("DELETE FROM recurring_status WHERE key = ?", stale)
             if status != "auto":
-                db.execute("INSERT INTO recurring_status (key, status, transaction_ids) VALUES (?, ?, ?)",
-                           (key, status, json.dumps(sorted(ids))))
+                db.execute("INSERT INTO recurring_status (key, status, fingerprints) VALUES (?, ?, ?)",
+                           (key, status, json.dumps(self._fingerprints_of(db, ids))))
+
+    @staticmethod
+    def _fingerprints_of(db: sqlite3.Connection, ids) -> list[str]:
+        return [fingerprint for (fingerprint,) in db.execute(
+            "SELECT fingerprint FROM transactions WHERE id IN (SELECT value FROM json_each(?)) ORDER BY fingerprint",
+            (json.dumps(sorted(ids)),))]
 
     def counts(self) -> dict:
         row = self.query("SELECT COUNT(*), MIN(booking_date), MAX(booking_date) FROM transactions")[0]
@@ -450,6 +526,19 @@ class Store:
                 db.execute(f"DELETE FROM {table}")
         self._seed()
         self._migrate()
+
+
+def remove_database(path: Path) -> None:
+    """Delete a database file with the journal files SQLite may keep beside it."""
+    for name in (path.name, f"{path.name}-journal", f"{path.name}-wal", f"{path.name}-shm"):
+        try:
+            (path.parent / name).unlink(missing_ok=True)
+        except OSError as error:
+            logging.getLogger(__name__).warning("Could not delete %s: %s", path.parent / name, error)
+
+
+def table_columns(db: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
 
 
 def category_record(row: sqlite3.Row) -> dict:

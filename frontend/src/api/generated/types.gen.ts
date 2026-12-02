@@ -77,6 +77,14 @@ export type AppInfo = {
      */
     database_file: string;
     /**
+     * Data Folder Fixed
+     */
+    data_folder_fixed?: boolean;
+    /**
+     * Data Folder Problem
+     */
+    data_folder_problem?: string | null;
+    /**
      * Transactions
      */
     transactions: number;
@@ -166,6 +174,20 @@ export type CsvUpload = {
      * Account Kind
      */
     account_kind?: 'checking' | 'savings' | 'credit_card' | 'wallet' | null;
+};
+
+/**
+ * DataFolderChange
+ */
+export type DataFolderChange = {
+    /**
+     * Folder
+     */
+    folder: string;
+    /**
+     * Mode
+     */
+    mode?: 'move' | 'use';
 };
 
 /**
@@ -717,6 +739,31 @@ export type GetInfoResponses = {
 };
 
 export type GetInfoResponse = GetInfoResponses[keyof GetInfoResponses];
+
+export type ChangeDataFolderData = {
+    body: DataFolderChange;
+    path?: never;
+    query?: never;
+    url: '/api/data/folder';
+};
+
+export type ChangeDataFolderErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ChangeDataFolderError = ChangeDataFolderErrors[keyof ChangeDataFolderErrors];
+
+export type ChangeDataFolderResponses = {
+    /**
+     * Successful Response
+     */
+    200: AppInfo;
+};
+
+export type ChangeDataFolderResponse = ChangeDataFolderResponses[keyof ChangeDataFolderResponses];
 
 export type PreviewImportData = {
     body: CsvUpload;

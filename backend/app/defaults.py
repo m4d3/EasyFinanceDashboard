@@ -30,9 +30,12 @@ CATEGORIES = [
     ("Savings & investments", "Transfers", YELLOW, True),
     ("Internal transfer", "Transfers", GREY, True),
 ]
-INTERNAL_TRANSFER = "Internal transfer"
 # Added in a later version, so existing databases receive it by migration (store._migrate).
 CARD_SETTLEMENT_CATEGORY = ("Card settlement", "Transfers", GREY, True)
+# The categories the app assigns itself, by a role that survives the owner renaming them.
+INTERNAL_TRANSFER_ROLE = "internal_transfer"
+CARD_SETTLEMENT_ROLE = "card_settlement"
+ROLES = {"Internal transfer": INTERNAL_TRANSFER_ROLE, CARD_SETTLEMENT_CATEGORY[0]: CARD_SETTLEMENT_ROLE}
 
 # (category, field, pattern, direction); patterns are case-insensitive substrings.
 RULES = [

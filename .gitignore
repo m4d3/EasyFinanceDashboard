@@ -12,6 +12,8 @@ __pycache__/
 # Personal data, never committed:
 # - bookings of a source checkout (backend/app/paths.py)
 .data/
+# - the source checkout's saved choice of data folder (backend/app/paths.py)
+.data-location.json
 *.sqlite3
 # - the packaged program's data folder, if it is ever copied into the tree
 FinanceDashboard-data/

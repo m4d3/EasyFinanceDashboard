@@ -333,6 +333,18 @@ def test_card_sign_can_be_flipped_by_the_owner():
     assert flipped.invertible and not flipped.inverted
 
 
+def test_the_sign_switch_flips_only_the_card_section_of_a_combined_statement():
+    case = CASES["comdirect"]
+    content = case.text.encode(case.encoding)
+    untouched = parse_csv(content)
+    flipped = parse_csv(content, invert=True)
+    assert [row.amount_cents for row in untouched.rows] == [320000, -7800, -2999, 45612]
+    # The giro salary and bill stay as booked; the Visa purchase and the monthly settlement flip.
+    assert [row.amount_cents for row in flipped.rows] == [320000, -7800, 2999, -45612]
+    assert flipped.inverted
+    assert [row.amount_cents for row in parse_csv(content, invert=False).rows] == [320000, -7800, -2999, 45612]
+
+
 def test_an_export_of_several_accounts_keeps_each_booking_on_its_own_account():
     header = ("Bezeichnung Auftragskonto;IBAN Auftragskonto;BIC Auftragskonto;Bankname Auftragskonto;Buchungstag;"
               "Valutadatum;Name Zahlungsbeteiligter;IBAN Zahlungsbeteiligter;BIC (SWIFT-Code) Zahlungsbeteiligter;"

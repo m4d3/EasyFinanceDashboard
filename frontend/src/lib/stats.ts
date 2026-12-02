@@ -20,7 +20,18 @@ export function makeLedger(categories: Category[]): Ledger {
   }
 }
 
-export const counted = (tx: Transaction, ledger: Ledger) => tx.category_id == null || !ledger.excluded.has(tx.category_id)
+/** Amounts are summed and shown as euros, so a booking in another currency is listed but never added in. */
+export const inEuro = (tx: Transaction) => tx.currency === "EUR"
+
+export const counted = (tx: Transaction, ledger: Ledger) =>
+  inEuro(tx) && (tx.category_id == null || !ledger.excluded.has(tx.category_id))
+
+/** Bookings left out of every total because of their currency, per currency code. */
+export function foreignCurrencies(txs: Transaction[]) {
+  const counts = new Map<string, number>()
+  for (const tx of txs) if (!inEuro(tx)) counts.set(tx.currency, (counts.get(tx.currency) ?? 0) + 1)
+  return counts
+}
 
 export const inRange = (txs: Transaction[], range: Range) =>
   txs.filter(tx => tx.booking_date >= range.from && tx.booking_date <= range.to)
@@ -141,6 +152,7 @@ export function topPayees(txs: Transaction[], ledger: Ledger, limit = 8) {
 export function balanceSeries(txs: Transaction[]): [string, number][] {
   const byAccount = new Map<string, Map<string, Transaction[]>>()
   for (const tx of txs) {
+    if (!inEuro(tx)) continue
     const days = byAccount.get(tx.account_iban) ?? new Map<string, Transaction[]>()
     const day = days.get(tx.booking_date)
     if (day) day.push(tx)
@@ -158,7 +170,9 @@ export function balanceSeries(txs: Transaction[]): [string, number][] {
       const withBalance = bookings.filter(tx => tx.balance_cents != null)
       const last = withBalance.find(candidate => !withBalance.some(other =>
         other !== candidate && other.balance_cents === candidate.balance_cents! + other.amount_cents))
-      closing.set(day, last ? last.balance_cents! : running)
+      // A known closing balance replaces the running sum, so a day without one continues from it.
+      if (last) running = last.balance_cents!
+      closing.set(day, running)
     }
     perAccount.push(closing)
   }

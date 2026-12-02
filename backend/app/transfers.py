@@ -31,6 +31,7 @@ class Movement(Protocol):
     account_iban: str
     booking_date: str
     amount_cents: int
+    currency: str
     counterparty: str
     purpose: str
     booking_text: str
@@ -47,17 +48,18 @@ def mentions_settlement(item: Movement) -> bool:
 
 
 def find_pairs(items: list[Movement], kinds: dict[str, str]) -> list[Pair]:
-    """Pair each outflow with the nearest unpaired inflow of the same size on another own account.
+    """Pair each outflow with the nearest unpaired inflow of the same size and currency on another
+    own account.
 
     A pair needs a card or wallet account on one side and a settlement word on either side:
-    two unrelated 50 EUR bookings are not a transfer.
+    two unrelated 50 EUR bookings are not a transfer, and neither are 100 EUR out and 100 USD in.
     """
     if len({item.account_iban for item in items}) < 2:
         return []
-    incoming: dict[int, list[Movement]] = {}
+    incoming: dict[tuple[int, str], list[Movement]] = {}
     for item in items:
         if item.amount_cents > 0:
-            incoming.setdefault(item.amount_cents, []).append(item)
+            incoming.setdefault((item.amount_cents, item.currency), []).append(item)
     used: set[int] = set()
     pairs: list[Pair] = []
     # A settlement pays INTO the card. A card's own outflow is a purchase, and its text names the
@@ -69,7 +71,7 @@ def find_pairs(items: list[Movement], kinds: dict[str, str]) -> list[Pair]:
         day = date.fromisoformat(out.booking_date)
         best: Movement | None = None
         best_gap = MAX_DAYS_APART + 1
-        for candidate in incoming.get(-out.amount_cents, []):
+        for candidate in incoming.get((-out.amount_cents, out.currency), []):
             if candidate.id in used or candidate.account_iban == out.account_iban:
                 continue
             gap = abs((date.fromisoformat(candidate.booking_date) - day).days)

@@ -13,17 +13,23 @@ import pytest
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
-from backend.app.main import create_app
+from backend.app import paths
+from backend.app.main import create_app, session_url
 from backend.tests.sample_export import export
+
+SESSION_TOKEN = "synthetic-browser-session"
 
 
 @pytest.fixture(scope="module")
 def app_url(tmp_path_factory):
     data = tmp_path_factory.mktemp("data")
-    with socket.socket() as listener:
+    # The test moves the database; the choice must not land in the checkout's own location file.
+    with pytest.MonkeyPatch.context() as patch, socket.socket() as listener:
+        patch.setattr(paths, "location_file", lambda: data.parent / "location.json")
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(data), log_level="error"))
+        app = create_app(data, session_token=SESSION_TOKEN)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
         thread.start()
         try:
@@ -60,7 +66,11 @@ def test_dashboard(app_url, tmp_path):
             hosts, errors = set(), []
             page.on("request", lambda request: hosts.add(urlsplit(request.url).netloc))
             page.on("pageerror", lambda error: errors.append(str(error)))
-            page.goto(app_url)
+            # Without the session link's cookie the API hands out nothing.
+            assert page.request.get(f"{app_url}/api/info").status == 401
+            page.goto(session_url(app_url, SESSION_TOKEN))
+            assert page.url == f"{app_url}/", "The session link must take the token out of the address bar."
+            assert page.request.get(f"{app_url}/api/info").status == 200
             expect(page.get_by_role("heading", name="Start with your bank export")).to_be_visible()
 
             page.goto(f"{app_url}/#/import")
@@ -122,6 +132,16 @@ def test_dashboard(app_url, tmp_path):
             page.get_by_role("button", name="Create rule").click()
             rule = page.locator("tr").filter(has_text="“funkfunk”")
             expect(rule.locator(".tag")).to_have_text(["phone", "mobile plan"])
+
+            # Settings → Your data: the database moves to a typed-in folder, and both path rows follow at once.
+            moved = tmp_path / "moved data"
+            nav.get_by_role("link", name="Settings").click()
+            page.get_by_role("button", name="Change folder…").click()
+            page.get_by_label("New data folder").fill(str(moved))
+            page.get_by_role("button", name="Move database here…").click()
+            page.get_by_role("dialog").get_by_role("button", name="Move database").click()
+            expect(page.locator(".details")).to_contain_text(str(moved / paths.DATABASE_NAME))
+            assert (moved / paths.DATABASE_NAME).is_file()
 
             page.emulate_media(color_scheme="dark")
             nav.get_by_role("link", name="Overview").click()

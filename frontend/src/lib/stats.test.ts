@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { balanceSeries, byGroup, cumulativeSpending, makeLedger, spendingByCategory, totals, UNCATEGORISED } from "./stats"
+import { currencyNotice } from "./format"
+import { balanceSeries, byGroup, cumulativeSpending, foreignCurrencies, makeLedger, spendingByCategory, totals, UNCATEGORISED } from "./stats"
 import { booking, category } from "./testing"
 
 const groceries = category(1, "Groceries")
@@ -68,5 +69,39 @@ describe("balanceSeries", () => {
       booking({ booking_date: "2025-03-01", amount_cents: 10000, balance_cents: 10000 }),
     ])
     expect(series).toEqual([["2025-03-01", 10000], ["2025-03-02", 5000]])
+  })
+
+  it("continues from the last known balance on a day without one", () => {
+    const series = balanceSeries([
+      booking({ booking_date: "2025-03-01", amount_cents: 10000, balance_cents: 110000 }),
+      booking({ booking_date: "2025-03-02", amount_cents: -5000 }),
+    ])
+    expect(series).toEqual([["2025-03-01", 110000], ["2025-03-02", 105000]])
+  })
+
+  it("leaves bookings in another currency out of the balance", () => {
+    const series = balanceSeries([
+      booking({ booking_date: "2025-03-01", amount_cents: 10000, balance_cents: 10000 }),
+      booking({ booking_date: "2025-03-01", amount_cents: 9900, balance_cents: 9900, currency: "USD", account_iban: "US1" }),
+    ])
+    expect(series).toEqual([["2025-03-01", 10000]])
+  })
+})
+
+describe("bookings in another currency", () => {
+  const mixed = [
+    booking({ booking_date: "2025-03-01", amount_cents: 10000 }),
+    booking({ booking_date: "2025-03-01", amount_cents: 10000, currency: "USD" }),
+    booking({ booking_date: "2025-03-02", amount_cents: -2000, currency: "USD" }),
+  ]
+
+  it("are not added into totals", () => {
+    expect(totals(mixed, ledger)).toMatchObject({ income: 10000, spending: 0, count: 1 })
+  })
+
+  it("are counted per currency for the notice", () => {
+    expect(foreignCurrencies(mixed)).toEqual(new Map([["USD", 2]]))
+    expect(currencyNotice(foreignCurrencies(mixed))).toBe("2 bookings in USD are not included in these totals.")
+    expect(currencyNotice(new Map())).toBe("")
   })
 })

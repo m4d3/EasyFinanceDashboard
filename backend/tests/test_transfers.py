@@ -7,8 +7,8 @@ CHECKING, CARD, PAYPAL, SAVINGS = "DE02120300000000202051", "card:dkb-visa:1234"
 KINDS = {CHECKING: "checking", CARD: "credit_card", PAYPAL: "wallet", SAVINGS: "savings"}
 
 
-def booking(id, account, day, cents, counterparty="", purpose="", booking_text=""):
-    return SimpleNamespace(id=id, account_iban=account, booking_date=day, amount_cents=cents,
+def booking(id, account, day, cents, counterparty="", purpose="", booking_text="", currency="EUR"):
+    return SimpleNamespace(id=id, account_iban=account, booking_date=day, amount_cents=cents, currency=currency,
                            counterparty=counterparty, purpose=purpose, booking_text=booking_text)
 
 
@@ -59,6 +59,12 @@ def test_each_card_payment_is_used_once_and_the_nearest_wins():
              booking(3, CARD, "2025-03-02", 5000, "", "Einzahlung"),
              booking(4, CARD, "2025-04-03", 5000, "", "Einzahlung")]
     assert pairs(items) == {(1, 3), (2, 4)}
+
+
+def test_the_same_number_in_another_currency_is_not_a_settlement():
+    items = [booking(1, CHECKING, "2025-03-01", -10000, "", "Kreditkartenabrechnung"),
+             booking(2, CARD, "2025-03-02", 10000, "", "Ausgleich", currency="USD")]
+    assert pairs(items) == set()
 
 
 def test_two_checking_accounts_are_left_to_the_iban_rule():

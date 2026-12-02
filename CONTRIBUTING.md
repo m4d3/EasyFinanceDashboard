@@ -30,11 +30,11 @@ After a change to the API models or routes, run `npm run generate` and commit `c
 
 1. Add an entry to [backend/app/bank_profiles.py](backend/app/bank_profiles.py): header signature, column names, account kind and quirks, with the source of each.
 2. Add a fixture with invented values to [backend/tests/test_bank_profiles.py](backend/tests/test_bank_profiles.py).
-3. Add the bank to the "Supported exports" table in the README.
+3. Add the bank to the "Supported exports" table in [docs/user-guide.md](docs/user-guide.md#supported-exports).
 
 ## Pull requests
 
 - One concern per pull request, on a branch named `<type>/<short-slug>` (for example `feat/sparda-export`).
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `perf:`, `test:`, `build:`, `chore:`.
-- Update the README in the same pull request when a user-visible control is added, renamed or changed.
+- Update [docs/user-guide.md](docs/user-guide.md) in the same pull request when a user-visible control is added, renamed or changed.
 - Add or update a test that checks the effect of the change.

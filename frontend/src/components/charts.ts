@@ -1,7 +1,7 @@
 /** ECharts option builders shared by the analysis pages. Each takes plain data plus
  * the current palette and returns an option; nothing here reads the DOM. */
 import type { EChartsCoreOption } from "echarts/core"
-import { formatDate, money, wholeMoney } from "@/lib/format"
+import { escapeHtml, formatDate, money, wholeMoney } from "@/lib/format"
 import { type CategoryAmount, type MonthFlow, byGroup } from "@/lib/stats"
 import { type Palette, axisStyle, baseOption } from "./EChart"
 
@@ -85,12 +85,13 @@ export function flowOption(income: CategoryAmount[], spending: CategoryAmount[],
     link(budget, "out:Saved", totalIn - totalOut)
   }
   const label = (name: string) => name.slice(name.indexOf(":") + 1)
+  const tipLabel = (name: string) => escapeHtml(label(name))
   return {
     ...baseOption(colors),
     tooltip: { ...baseOption(colors).tooltip as object, trigger: "item",
       formatter: (params: { data: { source?: string; target?: string; value?: number; name?: string }; value: number; name: string }) =>
-        params.data.source ? `${label(params.data.source)} → ${label(params.data.target ?? "")}: <b>${money(params.value)}</b>`
-          : `${label(params.name)}: <b>${money(params.value)}</b>` },
+        params.data.source ? `${tipLabel(params.data.source)} → ${tipLabel(params.data.target ?? "")}: <b>${money(params.value)}</b>`
+          : `${tipLabel(params.name)}: <b>${money(params.value)}</b>` },
     series: [{
       type: "sankey", left: 4, right: 150, top: 8, bottom: 8, nodeGap: 10, nodeWidth: 12, draggable: false,
       emphasis: { focus: "adjacency" }, data: [...nodes.values()], links: [...links.values()],
@@ -101,23 +102,35 @@ export function flowOption(income: CategoryAmount[], spending: CategoryAmount[],
   }
 }
 
+/** Spending by category group as nested rectangles. The layout is pinned to the full frame and every
+ * label is cut to its rectangle, so nothing is drawn outside the chart or over a neighbour. */
 export function treemapOption(spending: CategoryAmount[], colors: Palette): EChartsCoreOption {
   return {
     ...baseOption(colors),
     tooltip: { ...baseOption(colors).tooltip as object, formatter: (params: { name: string; value: number; treePathInfo: { name: string }[] }) =>
-      `${params.treePathInfo.slice(1).map(node => node.name).join(" › ")}: <b>${money(params.value)}</b>` },
+      `${params.treePathInfo.slice(1).map(node => escapeHtml(node.name)).join(" › ")}: <b>${money(params.value)}</b>` },
     series: [{
-      type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false }, width: "100%", height: "100%",
+      type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false },
+      // ECharts' treemap defaults to a centred box of 80 % x 80 %, and `width`/`height: 100%` alone keeps
+      // that centring and adds none of the inset the rectangle borders need; edge offsets fill the frame.
+      left: 0, top: 0, right: 0, bottom: 0,
       itemStyle: { borderColor: colors.card, borderWidth: 2, gapWidth: 2, borderRadius: 4 },
-      upperLabel: { show: true, height: 22, color: colors.text, fontWeight: 600 },
-      levels: [{ itemStyle: { borderColor: colors.card, borderWidth: 3, gapWidth: 3 }, upperLabel: { show: true, color: colors.text, backgroundColor: colors.muted } },
-        { itemStyle: { borderColor: colors.card, borderWidth: 2, gapWidth: 2 } }],
+      // levels[0] is ECharts' invisible root, levels[1] the category groups, levels[2] the categories.
+      // Only the groups carry the 22 px header strip: on the root it drew an empty bar over the chart.
+      levels: [{ itemStyle: { borderWidth: 0, gapWidth: 4 }, upperLabel: { show: false } },
+        { itemStyle: { borderColor: colors.muted, borderWidth: 2, gapWidth: 2 },
+          upperLabel: { show: true, height: 22, color: colors.text, fontWeight: 600, overflow: "truncate", ellipsis: "…" } },
+        { itemStyle: { borderColor: colors.card, borderWidth: 1, gapWidth: 1 } }],
       // A dark halo keeps white labels readable on the light hues (yellow, aqua) of the palette.
-      label: { color: "#fff", textBorderColor: "rgba(0,0,0,.45)", textBorderWidth: 2, fontSize: 12, formatter: (params: { name: string; value: number }) => `${params.name}\n${wholeMoney(params.value)}` },
-      data: byGroup(spending).map(({ group, amount, categories }) => ({
-        name: group, value: amount, itemStyle: { color: colors.muted },
-        children: categories.map(item => ({ name: item.name, value: item.amount, categoryId: item.id, itemStyle: { color: item.color } })),
-      })),
+      // `truncate` cuts a label at its rectangle's width; one that does not fit in height is hidden.
+      // lineHeight: at the default the name and the amount overlapped (measured in a 1920 px screenshot).
+      label: { color: "#fff", textBorderColor: "rgba(0,0,0,.45)", textBorderWidth: 2, fontSize: 12, lineHeight: 16, overflow: "truncate", ellipsis: "…",
+        formatter: (params: { name: string; value: number }) => `${params.name}\n${wholeMoney(params.value)}` },
+      data: byGroup(spending).map(({ group, amount, categories }) => {
+        const leaves = categories.map(item => ({ name: item.name, value: item.amount, categoryId: item.id, itemStyle: { color: item.color } }))
+        // A group of one is drawn as its category: on a small group the header strip covered the category.
+        return leaves.length === 1 ? leaves[0] : { name: group, value: amount, itemStyle: { color: colors.muted }, children: leaves }
+      }),
     }],
   }
 }

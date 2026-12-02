@@ -8,8 +8,8 @@ import { Dot, Empty, PageHead } from "@/components/ui"
 import { WithBooks } from "@/components/WithBooks"
 import type { Books } from "@/lib/books"
 import { type SortKey, type TxSearch, applySearch, firstOrder, sortRows } from "@/lib/filters"
-import { formatDate, money, plural } from "@/lib/format"
-import { categoryOf, payeeOf } from "@/lib/stats"
+import { currencyNotice, formatDate, money, plural } from "@/lib/format"
+import { categoryOf, foreignCurrencies, inEuro, payeeOf } from "@/lib/stats"
 import { BulkBar } from "./BulkBar"
 import { Drawer } from "./Drawer"
 import { FilterBar, categoryOptions } from "./FilterBar"
@@ -37,10 +37,12 @@ function TransactionsPage({ books }: { books: Books }) {
   const tags = useMemo(() => [...new Set(txs.flatMap(tx => tx.tags))].sort(), [txs])
   const recurringIds = useMemo(() => new Set(recurring.filter(series => series.status !== "ignored").flatMap(series => series.transaction_ids)), [recurring])
   const sums = useMemo(() => rows.reduce((acc, tx) => {
+    if (!inEuro(tx)) return acc
     if (tx.amount_cents > 0) acc.in += tx.amount_cents
     else acc.out -= tx.amount_cents
     return acc
   }, { in: 0, out: 0 }), [rows])
+  const notice = useMemo(() => currencyNotice(foreignCurrencies(rows)), [rows])
 
   // Selection only ever holds visible rows, so bulk actions never touch hidden bookings.
   useEffect(() => {
@@ -111,6 +113,7 @@ function TransactionsPage({ books }: { books: Books }) {
             <span>In <b className="positive">{money(sums.in)}</b></span>
             <span>Out <b>{money(sums.out)}</b></span>
             <span>Net <b>{money(sums.in - sums.out, { sign: true })}</b></span>
+            {notice && <span className="faint">{notice}</span>}
           </div>}
         <div className="tx-scroll" ref={scroller} role="table" aria-label="Bookings" aria-rowcount={rows.length}>
           <div className="tx-row tx-head" role="row">

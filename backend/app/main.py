@@ -1,8 +1,9 @@
 """HTTP API and same-origin serving of the built UI, loopback only.
 
 Privacy guards live here: a Content-Security-Policy that lets the page talk to
-nothing but this server, a Host allow-list against DNS rebinding, and an Origin
-check so another web page open in a browser cannot write to the local API.
+nothing but this server, a Host allow-list against DNS rebinding, an Origin
+check so another web page open in a browser cannot write to the local API, and
+a per-start session cookie so another program on this PC cannot use it at all.
 """
 from __future__ import annotations
 
@@ -11,19 +12,25 @@ import binascii
 import csv
 from dataclasses import asdict
 from datetime import date
+import hmac
 import io
+import os
 from pathlib import Path
+import secrets
+import sqlite3
+import sys
 import threading
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import models, recurring, rules
 from .csv_import import CsvFormatError, date_range, parse_csv
-from .paths import DATABASE_NAME, data_folder
+from .paths import (DATABASE_NAME, ENVIRONMENT_OVERRIDE, DataLocation, checked_folder, data_folder, data_location,
+                    keep_private, save_folder)
 from .store import AccountChoice, Conflict, NotFound, Store
 
 VERSION = "1.0.0"
@@ -34,6 +41,13 @@ CONTENT_SECURITY_POLICY = (
     "style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'"
 )
+# Host and Origin checks stop other web pages, but not another program on this PC (another Windows
+# user included), which sends neither. Each start makes a secret token; only a window opened through
+# the session link holds it, as a cookie.
+SESSION_COOKIE = "fd_session"
+SESSION_PATH = "/api/session"
+SESSION_TOKEN_VARIABLE = "FINANCE_DASHBOARD_SESSION_TOKEN"
+SESSION_MISSING = "Open the app from its own window, or use the link printed in the terminal."
 PREVIEW_SAMPLE_ROWS = 8
 # Spreadsheets run a cell that starts with one of these as a formula (OWASP "CSV injection"), and
 # payee and purpose texts are written by whoever sent the money.
@@ -71,9 +85,21 @@ def account_choice(upload: models.CsvUpload, accounts: list) -> AccountChoice | 
     return AccountChoice(accounts[0].key, upload.account_name, upload.account_kind)
 
 
-def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> FastAPI:
+def same_token(offered: str | None, session_token: str) -> bool:
+    # Bytes, because compare_digest refuses a str with non-ASCII characters, and a cookie may hold any.
+    return offered is not None and hmac.compare_digest(offered.encode(), session_token.encode())
+
+
+def session_url(origin: str, session_token: str) -> str:
+    """The link that opens the app: it trades the token for the session cookie."""
+    return f"{origin}{SESSION_PATH}?{urlencode({'token': session_token})}"
+
+
+def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS,
+               session_token: str | None = None) -> FastAPI:
+    """With a session token, every API request must carry it as a cookie; without one (tests) the API is open."""
     app = FastAPI(title="Finance Dashboard", version=VERSION)
-    state = SimpleNamespace(store=None)
+    state = SimpleNamespace(store=None, location=None)
     opening = threading.Lock()
 
     def store() -> Store:
@@ -83,8 +109,21 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
         if state.store is None:
             with opening:
                 if state.store is None:
-                    state.store = Store((data_dir or data_folder()) / DATABASE_NAME)
+                    location = DataLocation(data_dir) if data_dir else data_location(data_folder)
+                    location.folder.mkdir(parents=True, exist_ok=True)
+                    keep_private(location.folder)
+                    state.store = Store(location.folder / DATABASE_NAME)
+                    state.location = location
         return state.store
+
+    def describe(data: Store) -> dict:
+        problem = None
+        if state.location.unavailable:
+            problem = (f"The data folder {state.location.unavailable} or its database could not be opened, "
+                       f"so the app started with the folder below. Connect the drive that holds it and restart "
+                       f"the app, or choose a folder with Change folder.")
+        return {"version": VERSION, "data_folder": str(data.path.parent), "database_file": str(data.path),
+                "data_folder_fixed": state.location.fixed, "data_folder_problem": problem, **data.counts()}
 
     @app.middleware("http")
     async def privacy_guard(request: Request, call_next):
@@ -94,11 +133,30 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin and \
                 origin.split("://", 1)[-1] != request.headers.get("host"):
             return JSONResponse({"detail": "Requests from other web pages are refused."}, status_code=403)
-        response = await call_next(request)
+        is_api = request.url.path.startswith("/api/")
+        # The UI files hold no data, so only the API asks for the session cookie.
+        if session_token and is_api and request.url.path != SESSION_PATH and \
+                not same_token(request.cookies.get(SESSION_COOKIE), session_token):
+            response = JSONResponse({"detail": SESSION_MISSING}, status_code=401)
+        else:
+            response = await call_next(request)
         response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        if is_api:
+            # The window keeps a browser profile on disk; its HTTP cache must not hold bookings.
+            response.headers["Cache-Control"] = "no-store"
         return response
+
+    if session_token:
+        @app.get(SESSION_PATH, include_in_schema=False)
+        def open_session(token: str = ""):
+            if not same_token(token, session_token):
+                return JSONResponse({"detail": SESSION_MISSING}, status_code=401)
+            # 303 to "/" takes the token out of the address bar. No expiry: the cookie ends with the window.
+            response = RedirectResponse("/", status_code=303)
+            response.set_cookie(SESSION_COOKIE, session_token, httponly=True, samesite="strict", path="/")
+            return response
 
     @app.exception_handler(NotFound)
     async def not_found(_request, error: NotFound):
@@ -112,8 +170,31 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
 
     @app.get("/api/info", operation_id="getInfo", response_model=models.AppInfo)
     def info(data: Store = db):
-        return {"version": VERSION, "data_folder": str(data.path.parent), "database_file": str(data.path),
-                **data.counts()}
+        return describe(data)
+
+    @app.put("/api/data/folder", operation_id="changeDataFolder", response_model=models.AppInfo)
+    def change_data_folder(change: models.DataFolderChange, data: Store = db):
+        if state.location.fixed:
+            raise HTTPException(409, f"The environment variable {ENVIRONMENT_OVERRIDE} sets the data folder. "
+                                     "Remove it and restart the app to choose a folder here.")
+        try:
+            folder = checked_folder(change.folder, data.path.parent)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        target = folder / DATABASE_NAME
+        if change.mode == "move" and target.exists():
+            raise Conflict(f"{folder} already holds a database, and moving would overwrite it. "
+                           "Choose another folder, or use the database in that folder.")
+        if change.mode == "use" and not target.is_file():
+            raise HTTPException(422, f"{folder} holds no database to use. Move your database there instead.")
+        keep_private(folder)
+        try:
+            (data.move_to if change.mode == "move" else data.use)(target, lambda: save_folder(folder))
+        except (OSError, sqlite3.Error) as error:
+            raise HTTPException(422, f"The database could not be {'moved' if change.mode == 'move' else 'opened'} "
+                                     f"({error}). The app keeps using {data.path}. Choose another folder.") from None
+        state.location = DataLocation(folder)
+        return describe(data)
 
     # --- imports -------------------------------------------------------------
 
@@ -188,10 +269,11 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
         writer.writerow(["Date", "Account", "Counterparty", "Counterparty IBAN", "Booking text", "Purpose",
                          "Amount", "Currency", "Category", "Tags", "Note"])
         for item in reversed(data.list_transactions()):
-            texts = [as_text(value) for value in (item["counterparty"], item["counterparty_iban"],
-                                                  item["booking_text"], item["purpose"])]
-            writer.writerow([item["booking_date"], item["account_iban"], *texts,
-                             f"{item['amount_cents'] / 100:.2f}".replace(".", ","), item["currency"],
+            # Every text column is guarded, the account and currency too: both come from the imported file.
+            texts = [as_text(value) for value in (item["account_iban"], item["counterparty"],
+                                                  item["counterparty_iban"], item["booking_text"], item["purpose"])]
+            writer.writerow([item["booking_date"], *texts,
+                             f"{item['amount_cents'] / 100:.2f}".replace(".", ","), as_text(item["currency"]),
                              as_text(categories.get(item["category_id"], "")), as_text(", ".join(item["tags"])),
                              as_text(item["note"])])
         name = f"finance-dashboard-export-{date.today().isoformat()}.csv"
@@ -223,18 +305,20 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     def list_rules(data: Store = db):
         return data.list_rules()
 
-    def checked(values: models.RuleInput) -> dict:
-        if values.match_type == "regex" and (problem := rules.regex_error(values.pattern)):
+    def checked(values: models.RuleInput, data: Store) -> dict:
+        if values.match_type == "regex" and (
+                problem := rules.regex_error(values.pattern)
+                or rules.slow_regex_error(values.pattern, values.field, data.stored_transactions())):
             raise HTTPException(422, problem)
         return values.model_dump()
 
     @app.post("/api/rules", operation_id="createRule", response_model=models.Rule)
     def create_rule(values: models.RuleInput, data: Store = db):
-        return data.save_rule(checked(values))
+        return data.save_rule(checked(values, data))
 
     @app.put("/api/rules/{rule_id}", operation_id="updateRule", response_model=models.Rule)
     def update_rule(rule_id: int, values: models.RuleInput, data: Store = db):
-        return data.save_rule(checked(values), rule_id)
+        return data.save_rule(checked(values, data), rule_id)
 
     @app.delete("/api/rules/{rule_id}", operation_id="deleteRule", status_code=204)
     def delete_rule(rule_id: int, data: Store = db):
@@ -242,7 +326,7 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
 
     @app.post("/api/rules/test", operation_id="testRule", response_model=models.RuleTestResult)
     def test_rule(values: models.RuleInput, data: Store = db):
-        candidate = rules.Rule(id=0, **{**checked(values), "tags": tuple(values.tags)})
+        candidate = rules.Rule(id=0, **{**checked(values, data), "tags": tuple(values.tags)})
         found = rules.matching(candidate, data.stored_transactions())
         names = sorted({item.counterparty or item.purpose[:40] for item in found})
         return {"matches": len(found), "sample": names[:12]}
@@ -287,4 +371,20 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     return app
 
 
-app = create_app()
+def app_from_environment() -> FastAPI:
+    """The app `uvicorn backend.app.main:app` serves. `--reload` re-imports this module in a fresh
+    process, so the token travels in the environment; without one, no entry point serves data unguarded."""
+    session_token = os.environ.get(SESSION_TOKEN_VARIABLE)
+    if not session_token:
+        session_token = secrets.token_urlsafe(32)
+        print(f"Open {session_url('http://127.0.0.1:<port>', session_token)} to use the app.", file=sys.stderr)
+    return create_app(session_token=session_token)
+
+
+def __getattr__(name: str):
+    # Built on first access, not on import: the packaged window and the tests import this module
+    # for create_app, and must neither build a second app nor print a token they never use.
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()["app"] = served = app_from_environment()
+    return served

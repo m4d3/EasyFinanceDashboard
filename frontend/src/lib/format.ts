@@ -63,6 +63,18 @@ export function plural(count: number, one: string, many = `${one}s`) {
   return `${count.toLocaleString(locale)} ${count === 1 ? one : many}`
 }
 
+const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }
+
+/** For text that ECharts puts into a tooltip's HTML: category and group names are user-editable. */
+export const escapeHtml = (text: string) => text.replace(/[&<>"']/g, char => HTML_ESCAPES[char])
+
+/** The note under any total that leaves out bookings in other currencies; empty when none were left out. */
+export function currencyNotice(foreign: Map<string, number>) {
+  const count = [...foreign.values()].reduce((sum, value) => sum + value, 0)
+  if (!count) return ""
+  return `${plural(count, "booking")} in ${[...foreign.keys()].sort().join(", ")} ${count === 1 ? "is" : "are"} not included in these totals.`
+}
+
 export function daysBetween(fromIso: string, toIso: string) {
   return Math.round((toDate(toIso).getTime() - toDate(fromIso).getTime()) / 86_400_000)
 }

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { Link } from "@tanstack/react-router"
 import { ChevronLeft, ChevronRight } from "lucide-react"
-import { cumulativeOption } from "@/components/charts"
+import { cumulativeOption, treemapOption } from "@/components/charts"
 import { EChart, type Palette } from "@/components/EChart"
 import { Card, Delta, Dot, HeatLegend, Kpi, PageHead, shade } from "@/components/ui"
 import { WithBooks } from "@/components/WithBooks"
@@ -43,7 +43,7 @@ function MonthlyPage({ books }: { books: Books }) {
       cumulativeSpending(baseline, ledger, item, days).forEach((value, position) => { averageLine[position] += value / baselineMonths.length })
     }
     return {
-      current, sums: totals(current, ledger), comparison, daily: dailySpending(current, ledger), days,
+      current, sums: totals(current, ledger), spending, comparison, daily: dailySpending(current, ledger), days,
       baseline: { income: average(perMonth.map(item => item.income)), spending: average(perMonth.map(item => item.spending)) },
       lines: { now: cumulativeSpending(current, ledger, month, days), previous: index > 0 ? cumulativeSpending(txs, ledger, months[index - 1], days) : null,
         average: baselineMonths.length ? averageLine.map(Math.round) : null },
@@ -61,6 +61,7 @@ function MonthlyPage({ books }: { books: Books }) {
   const paidIds = new Set(view.current.map(tx => tx.id))
   const due = live.map(series => ({ series, paid: series.transaction_ids.some(id => paidIds.has(id)) }))
     .filter(({ series, paid }) => paid || monthOf(series.next_date) === month)
+  const treemap = useMemo(() => (colors: Palette) => treemapOption(view.spending, colors), [view.spending])
   const maxComparison = Math.max(1, ...view.comparison.map(row => Math.max(row.now, row.usual)))
   const maxDay = Math.max(0, ...view.daily.values())
   const leading = (new Date(`${month}-01T00:00:00Z`).getUTCDay() + 6) % 7
@@ -149,6 +150,12 @@ function MonthlyPage({ books }: { books: Books }) {
         </Card>
       </div>
     </div>
+
+    <Card title="Where the money went" hint="Area = share of the month's spending">
+      {view.spending.length
+        ? <EChart build={treemap} height={360} label={`Spending by category group in ${formatDate(`${month}-01`, "monthLong")}`}/>
+        : <p className="faint">No spending in this month.</p>}
+    </Card>
   </>
 }
 

@@ -48,7 +48,7 @@ export function FilePreview({ file, change }: { file: PendingFile; change: (upda
       </div>
       {preview.invertible && <label className="check">
         <input type="checkbox" checked={preview.inverted} onChange={event => change({ invert: event.target.checked }, true)}/>
-        This statement lists purchases as positive amounts (flip the signs)
+        This statement lists purchases as positive amounts (flip the card signs)
       </label>}
       {preview.pending > 0 && <div className="notice"><AlertTriangle size={14}/> {plural(preview.pending, "pending booking")} not imported.
         Banks change pending bookings when they book them; import a later export to get them.</div>}

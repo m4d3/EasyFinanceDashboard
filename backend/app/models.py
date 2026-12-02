@@ -200,6 +200,16 @@ class AppInfo(BaseModel):
     version: str
     data_folder: str
     database_file: str
+    # Set when FINANCE_DASHBOARD_DATA names the folder: Settings cannot change it then.
+    data_folder_fixed: bool = False
+    # Why the app did not open the saved data folder at start, and what to do; None when it did.
+    data_folder_problem: str | None = None
     transactions: int
     first_date: str | None
     last_date: str | None
+
+
+class DataFolderChange(BaseModel):
+    folder: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    # "move" copies the database into the folder; "use" opens the database already there.
+    mode: Literal["move", "use"] = "move"

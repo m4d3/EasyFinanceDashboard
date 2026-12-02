@@ -1,5 +1,6 @@
 import base64
 from contextlib import closing
+import csv
 from datetime import date
 import sqlite3
 from urllib.parse import quote
@@ -173,6 +174,24 @@ def test_export_never_hands_a_spreadsheet_a_formula(loaded):
     # Amounts keep their sign: only text columns are guarded.
     assert all(not cell.startswith("=") for line in lines for cell in line.split(";"))
     assert any(";-" in line for line in lines)
+
+
+def test_export_guards_every_text_column(loaded, tmp_path):
+    """Account and currency come from the imported file too, so a crafted export can put a formula there."""
+    rewe = next(item["id"] for item in loaded.get("/api/transactions").json() if item["counterparty"] == "REWE Markt GmbH")
+    category = loaded.post("/api/categories", json={"name": "=Category", "color": "#336699"}).json()
+    loaded.patch("/api/transactions", json={"ids": [rewe], "set_category": True, "category_id": category["id"],
+                                             "add_tags": ["=Tag"], "note": "=Note"})
+    with closing(sqlite3.connect(tmp_path / DATABASE_NAME)) as db, db:
+        db.execute("UPDATE transactions SET account_iban = '=Account', counterparty = '+Counterparty', "
+                   "counterparty_iban = '-Iban', booking_text = '@Text', purpose = '=Purpose', currency = '=Cur' "
+                   "WHERE id = ?", (rewe,))
+    header, *rows = csv.reader(loaded.get("/api/export").text.lstrip("﻿").splitlines(), delimiter=";")
+    row = dict(zip(header, next(row for row in rows if row[2] == "'+Counterparty")))
+    texts = {name: value for name, value in row.items() if name not in ("Date", "Amount")}
+    assert texts == {"Account": "'=Account", "Counterparty": "'+Counterparty", "Counterparty IBAN": "'-Iban",
+                     "Booking text": "'@Text", "Purpose": "'=Purpose", "Currency": "'=Cur",
+                     "Category": "'=Category", "Tags": "'=Tag", "Note": "'=Note"}
 
 
 def test_empty_and_foreign_files_are_refused_with_guidance(client):

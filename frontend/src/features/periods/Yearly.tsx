@@ -97,8 +97,8 @@ function YearlyPage({ books }: { books: Books }) {
     </Card>
 
     <div className="grid grid-2">
-      <Card title="Where the money went" hint="Area = share of the year's spending">
-        <EChart build={treemap} height={360} label={`Spending by category group in ${year}`}/>
+      <Card className="fill" title="Where the money went" hint="Area = share of the year's spending">
+        <EChart build={treemap} height={360} fill label={`Spending by category group in ${year}`}/>
       </Card>
       <Card title={view.hasPrevious ? `Compared with ${previousYear}` : "Categories"}>
         <table className="table">

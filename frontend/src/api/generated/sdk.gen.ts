@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, CreateImportData, CreateImportErrors, CreateImportResponses, CreateRuleData, CreateRuleErrors, CreateRuleResponses, DeleteCategoryData, DeleteCategoryErrors, DeleteCategoryResponses, DeleteImportData, DeleteImportErrors, DeleteImportResponses, DeleteRuleData, DeleteRuleErrors, DeleteRuleResponses, DeleteTagData, DeleteTagErrors, DeleteTagResponses, ExportTransactionsData, ExportTransactionsResponses, GetInfoData, GetInfoResponses, ListAccountsData, ListAccountsResponses, ListCategoriesData, ListCategoriesResponses, ListImportsData, ListImportsResponses, ListRecurringData, ListRecurringResponses, ListRulesData, ListRulesResponses, ListTagsData, ListTagsResponses, ListTransactionsData, ListTransactionsResponses, PreviewImportData, PreviewImportErrors, PreviewImportResponses, RenameTagData, RenameTagErrors, RenameTagResponses, ResetDataData, ResetDataResponses, SetRecurringStatusData, SetRecurringStatusErrors, SetRecurringStatusResponses, TestRuleData, TestRuleErrors, TestRuleResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateCategoryData, UpdateCategoryErrors, UpdateCategoryResponses, UpdateRuleData, UpdateRuleErrors, UpdateRuleResponses, UpdateTransactionsData, UpdateTransactionsErrors, UpdateTransactionsResponses } from './types.gen';
+import type { ChangeDataFolderData, ChangeDataFolderErrors, ChangeDataFolderResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, CreateImportData, CreateImportErrors, CreateImportResponses, CreateRuleData, CreateRuleErrors, CreateRuleResponses, DeleteCategoryData, DeleteCategoryErrors, DeleteCategoryResponses, DeleteImportData, DeleteImportErrors, DeleteImportResponses, DeleteRuleData, DeleteRuleErrors, DeleteRuleResponses, DeleteTagData, DeleteTagErrors, DeleteTagResponses, ExportTransactionsData, ExportTransactionsResponses, GetInfoData, GetInfoResponses, ListAccountsData, ListAccountsResponses, ListCategoriesData, ListCategoriesResponses, ListImportsData, ListImportsResponses, ListRecurringData, ListRecurringResponses, ListRulesData, ListRulesResponses, ListTagsData, ListTagsResponses, ListTransactionsData, ListTransactionsResponses, PreviewImportData, PreviewImportErrors, PreviewImportResponses, RenameTagData, RenameTagErrors, RenameTagResponses, ResetDataData, ResetDataResponses, SetRecurringStatusData, SetRecurringStatusErrors, SetRecurringStatusResponses, TestRuleData, TestRuleErrors, TestRuleResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateCategoryData, UpdateCategoryErrors, UpdateCategoryResponses, UpdateRuleData, UpdateRuleErrors, UpdateRuleResponses, UpdateTransactionsData, UpdateTransactionsErrors, UpdateTransactionsResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -22,6 +22,18 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
  * Info
  */
 export const getInfo = <ThrowOnError extends boolean = false>(options?: Options<GetInfoData, ThrowOnError>): RequestResult<GetInfoResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetInfoResponses, unknown, ThrowOnError>({ url: '/api/info', ...options });
+
+/**
+ * Change Data Folder
+ */
+export const changeDataFolder = <ThrowOnError extends boolean = false>(options: Options<ChangeDataFolderData, ThrowOnError>): RequestResult<ChangeDataFolderResponses, ChangeDataFolderErrors, ThrowOnError> => (options.client ?? client).put<ChangeDataFolderResponses, ChangeDataFolderErrors, ThrowOnError>({
+    url: '/api/data/folder',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Preview Import

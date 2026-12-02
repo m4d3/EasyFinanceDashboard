@@ -7,10 +7,10 @@ import { PeriodPicker } from "@/components/PeriodPicker"
 import { Card, Delta, Dot, Kpi, PageHead } from "@/components/ui"
 import { WithBooks } from "@/components/WithBooks"
 import { type Books, usePersisted, useShownMonth } from "@/lib/books"
-import { money, percent, plural } from "@/lib/format"
+import { currencyNotice, money, percent, plural } from "@/lib/format"
 import { buildInsights } from "@/lib/insights"
 import { type Period, describeRange, monthsBetween, previousRange, resolvePeriod } from "@/lib/period"
-import { average, balanceSeries, inRange, incomeByCategory, monthlyFlow, recurringSummary, spendingByCategory, topPayees, totals } from "@/lib/stats"
+import { average, balanceSeries, foreignCurrencies, inRange, incomeByCategory, monthlyFlow, recurringSummary, spendingByCategory, topPayees, totals } from "@/lib/stats"
 
 const insightIcons = { good: CheckCircle2, warn: AlertTriangle, info: Lightbulb }
 const SHOWN_CATEGORIES = 9
@@ -34,7 +34,7 @@ function OverviewPage({ books }: { books: Books }) {
     const flows = monthlyFlow(current, ledger, months)
     const spending = spendingByCategory(current, ledger)
     return {
-      current, months, flows, spending,
+      current, months, flows, spending, foreign: foreignCurrencies(current),
       income: incomeByCategory(current, ledger),
       sums: totals(current, ledger),
       before: totals(inRange(txs, previousRange(range)), ledger),
@@ -46,6 +46,7 @@ function OverviewPage({ books }: { books: Books }) {
   }, [txs, ledger, recurring, range, allBalances])
 
   const { sums, before, flows, spending, income, balance } = view
+  const notice = currencyNotice(view.foreign)
   const lastBalance = balance.at(-1)?.[1]
   const startBalance = balance.find(([day]) => day >= range.from)?.[1]
   const fullMonths = flows.filter(flow => flow.spending > 0)
@@ -61,6 +62,8 @@ function OverviewPage({ books }: { books: Books }) {
     <PageHead title="Overview" subtitle={describeRange(range)}>
       <PeriodPicker value={period} onChange={setPeriod} earliest={earliest} latest={latest}/>
     </PageHead>
+
+    {notice && <p className="faint" role="status">{notice}</p>}
 
     <div className="kpis six">
       <Kpi label="Income" icon={<ArrowDownLeft size={14}/>} value={money(sums.income)}

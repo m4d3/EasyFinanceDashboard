@@ -15,4 +15,12 @@ Examples of what to report:
 
 ## Design
 
-The privacy model is described in the README's [Privacy](README.md#privacy) section: loopback only, a Content-Security-Policy, `Host` and `Origin` checks, and read-only imports.
+The privacy model:
+
+- The server listens on `127.0.0.1` only and refuses a `Host` that is not a loopback name.
+- A Content-Security-Policy lets the page contact only that server, and an `Origin` check refuses writes from other web pages.
+- Each start creates a secret token; the API answers only requests that carry it as a session cookie (HTTP 401 otherwise), and its responses are never cached.
+- On Windows, the data folder is restricted to the owner's account, SYSTEM and Administrators.
+- Imported files are read once from the uploaded bytes and never written, moved or kept.
+
+The code is in [backend/app/main.py](backend/app/main.py) and [backend/app/paths.py](backend/app/paths.py); the [README](README.md#privacy) has the short version.

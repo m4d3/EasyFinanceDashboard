@@ -10,6 +10,7 @@ export function useEditing(all: Transaction[], categories: Category[]) {
   const { notify, fail } = useFeedback()
   const ruleCreation = useDataMutation((body: RuleInput) => call(sdk.createRule({ body })))
 
+  /** True once the server accepted the write; callers announce success, Undo and rules only then. */
   async function run(change: TransactionChange) {
     // Optimistic: the table repaints before the server answers.
     client.setQueryData<Transaction[]>(keys.transactions, list => list?.map(tx => change.ids.includes(tx.id) ? {
@@ -21,8 +22,10 @@ export function useEditing(all: Transaction[], categories: Category[]) {
     } : tx))
     try {
       await updateTransactions(change)
+      return true
     } catch (error) {
       fail(error)
+      return false
     } finally {
       await client.invalidateQueries()
     }
@@ -30,7 +33,7 @@ export function useEditing(all: Transaction[], categories: Category[]) {
 
   async function setCategory(ids: number[], categoryId: number | null) {
     const before = all.filter(tx => ids.includes(tx.id))
-    await run({ ids, set_category: true, category_id: categoryId })
+    if (!await run({ ids, set_category: true, category_id: categoryId })) return
     const name = categoryId == null ? "Category cleared" : `${categories.find(item => item.id === categoryId)?.name} set`
     const undo = {
       label: "Undo", run: async () => {
@@ -68,14 +71,14 @@ export function useEditing(all: Transaction[], categories: Category[]) {
 
   async function addTag(ids: number[], tag: string) {
     const without = all.filter(tx => ids.includes(tx.id) && !tx.tags.includes(tag)).map(tx => tx.id)
-    await run({ ids, add_tags: [tag] })
+    if (!await run({ ids, add_tags: [tag] })) return
     notify(`Tagged ${plural(ids.length, "booking")} “${tag}”.`,
       { label: "Undo", run: () => void (without.length && run({ ids: without, remove_tags: [tag] })) })
   }
 
   async function removeTag(ids: number[], tag: string) {
     const had = all.filter(tx => ids.includes(tx.id) && tx.tags.includes(tag)).map(tx => tx.id)
-    await run({ ids, remove_tags: [tag] })
+    if (!await run({ ids, remove_tags: [tag] })) return
     notify(`Removed “${tag}” from ${plural(had.length, "booking")}.`,
       { label: "Undo", run: () => void (had.length && run({ ids: had, add_tags: [tag] })) })
   }

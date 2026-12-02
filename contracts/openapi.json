@@ -23,6 +23,44 @@
         }
       }
     },
+    "/api/data/folder": {
+      "put": {
+        "summary": "Change Data Folder",
+        "operationId": "changeDataFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DataFolderChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/imports/preview": {
       "post": {
         "summary": "Preview Import",
@@ -860,6 +898,22 @@
             "type": "string",
             "title": "Database File"
           },
+          "data_folder_fixed": {
+            "type": "boolean",
+            "title": "Data Folder Fixed",
+            "default": false
+          },
+          "data_folder_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Folder Problem"
+          },
           "transactions": {
             "type": "integer",
             "title": "Transactions"
@@ -1028,6 +1082,30 @@
           "content_base64"
         ],
         "title": "CsvUpload"
+      },
+      "DataFolderChange": {
+        "properties": {
+          "folder": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Folder"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "move",
+              "use"
+            ],
+            "title": "Mode",
+            "default": "move"
+          }
+        },
+        "type": "object",
+        "required": [
+          "folder"
+        ],
+        "title": "DataFolderChange"
       },
       "HTTPValidationError": {
         "properties": {

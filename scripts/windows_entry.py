@@ -8,6 +8,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import sys
 import threading
@@ -16,7 +17,7 @@ import winreg
 
 import uvicorn
 
-from backend.app.main import app
+from backend.app.main import create_app, session_url
 
 
 def check_runtime():
@@ -44,9 +45,30 @@ def smoke_test(port):
             client.request("GET", path)
             response = client.getresponse()
             assert response.status == 200 and response.read(), path
+        # Without the window's session cookie the API must hand out nothing.
+        client.request("GET", "/api/info")
+        response = client.getresponse()
+        response.read()
+        assert response.status == 401, "/api/info answered without the session cookie"
 
     finally:
         client.close()
+
+
+class WindowApi:
+    """What the page may ask the window for, as window.pywebview.api: only a folder dialog for
+    Settings → Your data. It returns a path and opens nothing; the API checks the choice."""
+
+    def __init__(self):
+        # Underscored: pywebview hands the page every public attribute, nested objects' methods
+        # included, and the window's own (evaluate_js, load_url) must stay out of its reach.
+        self._window = None
+
+    def choose_folder(self):
+        import webview
+
+        chosen = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+        return chosen[0] if chosen else None
 
 
 def run_window(title, url, profile):
@@ -56,8 +78,9 @@ def run_window(title, url, profile):
     profile.mkdir(parents=True, exist_ok=True)
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["ALLOW_FILE_URLS"] = False
-    webview.create_window(title, url, width=1200, height=820,
-                          min_size=(560, 440), text_select=True)
+    api = WindowApi()
+    api._window = webview.create_window(title, url, width=1200, height=820,
+                                       min_size=(560, 440), text_select=True, js_api=api)
 
     webview.start(gui="edgechromium", private_mode=False, storage_path=str(profile))
 
@@ -88,10 +111,20 @@ def main():
                 logging.warning("Port %s is busy; using a free port, so view settings start fresh.", args.port)
                 listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
+            # A new token each start, never logged: only this window's cookie can read the bookings.
+            session_token = secrets.token_urlsafe(32)
+            app = create_app(session_token=session_token)
             server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", loop="asyncio",
                                                    http="h11", ws="none", log_config=None, access_log=False))
             if args.no_browser:
-                server.run(sockets=[listener])
+                # The exe is built --windowed, so there is no console to print the link to. The
+                # per-user folder is readable by this Windows account only, like the window's profile.
+                link = folder / "session-link.txt"
+                link.write_text(session_url(f"http://127.0.0.1:{port}", session_token) + "\n", encoding="utf-8")
+                try:
+                    server.run(sockets=[listener])
+                finally:
+                    link.unlink(missing_ok=True)
                 return 0
             worker = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
             worker.start()
@@ -104,7 +137,7 @@ def main():
                 if args.smoke_test:
                     smoke_test(port)
                 else:
-                    run_window(title, f"http://127.0.0.1:{port}/", folder / "WebView2")
+                    run_window(title, session_url(f"http://127.0.0.1:{port}", session_token), folder / "WebView2")
             finally:
                 server.should_exit = True
                 worker.join(timeout=10)

@@ -378,9 +378,14 @@ def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: 
                 result.accounts.append(accounts[iban])
         return accounts[iban]
 
-    flip = profile.invert if invert is None else invert
+    def flips(row: list[str]) -> bool:
+        # The owner's switch exists for card statements. A combined file (comdirect) puts its giro and
+        # card sections side by side, so a checking or savings booking keeps the profile's own sign.
+        if invert is None or account_of(row).kind not in ("credit_card", "wallet"):
+            return profile.invert
+        return invert
+
     result.invertible = result.invertible or profile.kind == "credit_card"
-    result.inverted = result.inverted or flip
     for offset, row in enumerate(data):
         line_number = header_index + 2 + offset
         booking = cell(row, mapping, "booking_date")
@@ -407,8 +412,9 @@ def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: 
         currency = cell(row, mapping, "currency") or "EUR"
         if profile.only_currency and currency != profile.only_currency:
             continue  # PayPal: the matching EUR conversion row carries what the account paid
-        if flip:
+        if flips(row):
             amount = -amount
+            result.inverted = True
         counterparty = cell(row, mapping, "counterparty")
         if payer is not None or payee is not None:
             counterparty = column(row, payee if amount < 0 else payer) or counterparty
