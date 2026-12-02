@@ -28,8 +28,12 @@ def allowed_sids(path) -> set[str]:
     script = ("(Get-Acl -LiteralPath $env:ACL_PATH).GetAccessRules($true, $true, "
               "[System.Security.Principal.SecurityIdentifier]) | "
               "Where-Object AccessControlType -eq 'Allow' | ForEach-Object { $_.IdentityReference.Value }")
+    # A parent PowerShell 7 (GitHub's Windows runner runs every step in pwsh) leaves its own module
+    # folders in PSModulePath; Windows PowerShell 5.1 then loads PS7's Security module and Get-Acl fails.
+    env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     listed = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                            capture_output=True, text=True, check=True, env={**os.environ, "ACL_PATH": str(path)})
+                            capture_output=True, text=True, env={**env, "ACL_PATH": str(path)})
+    assert listed.returncode == 0, f"Get-Acl failed: {listed.stderr.strip()}"
     return set(listed.stdout.split())
 
 
