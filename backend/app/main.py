@@ -1,0 +1,290 @@
+"""HTTP API and same-origin serving of the built UI, loopback only.
+
+Privacy guards live here: a Content-Security-Policy that lets the page talk to
+nothing but this server, a Host allow-list against DNS rebinding, and an Origin
+check so another web page open in a browser cannot write to the local API.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import csv
+from dataclasses import asdict
+from datetime import date
+import io
+from pathlib import Path
+import threading
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import models, recurring, rules
+from .csv_import import CsvFormatError, date_range, parse_csv
+from .paths import DATABASE_NAME, data_folder
+from .store import AccountChoice, Conflict, NotFound, Store
+
+VERSION = "1.0.0"
+DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
+PREVIEW_SAMPLE_ROWS = 8
+# Spreadsheets run a cell that starts with one of these as a formula (OWASP "CSV injection"), and
+# payee and purpose texts are written by whoever sent the money.
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def as_text(value: str) -> str:
+    """A text cell for the CSV export that a spreadsheet shows instead of evaluating."""
+    return f"'{value}" if value.startswith(FORMULA_START) else value
+
+
+def decode_upload(upload: models.CsvUpload) -> bytes:
+    try:
+        return base64.b64decode(upload.content_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "The file could not be transferred. Choose it again.") from None
+
+
+def parse_upload(upload: models.CsvUpload):
+    try:
+        result = parse_csv(decode_upload(upload), upload.file_name, invert=upload.invert)
+    except CsvFormatError as error:
+        raise HTTPException(422, str(error)) from None
+    if not result.rows:
+        hint = f" It holds {result.pending} pending bookings; import it again once the bank has booked them." \
+            if result.pending else " Export a time range that has transactions."
+        raise HTTPException(422, "The file contains no booked transactions." + hint)
+    return result
+
+
+def account_choice(upload: models.CsvUpload, accounts: list) -> AccountChoice | None:
+    """The name and kind the owner set in the preview. Only a file with one account offers them."""
+    if not (upload.account_name or upload.account_kind) or len(accounts) != 1:
+        return None
+    return AccountChoice(accounts[0].key, upload.account_name, upload.account_kind)
+
+
+def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> FastAPI:
+    app = FastAPI(title="Finance Dashboard", version=VERSION)
+    state = SimpleNamespace(store=None)
+    opening = threading.Lock()
+
+    def store() -> Store:
+        # Opened on first use so exporting the OpenAPI contract never creates a database.
+        # The page's first requests arrive in parallel on FastAPI's thread pool; without the
+        # lock each opened its own Store, and one start could answer from two databases.
+        if state.store is None:
+            with opening:
+                if state.store is None:
+                    state.store = Store((data_dir or data_folder()) / DATABASE_NAME)
+        return state.store
+
+    @app.middleware("http")
+    async def privacy_guard(request: Request, call_next):
+        if urlsplit("//" + request.headers.get("host", "")).hostname not in allowed_hosts:
+            return JSONResponse({"detail": "This app only answers on its own loopback address."}, status_code=403)
+        origin = request.headers.get("origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin and \
+                origin.split("://", 1)[-1] != request.headers.get("host"):
+            return JSONResponse({"detail": "Requests from other web pages are refused."}, status_code=403)
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.exception_handler(NotFound)
+    async def not_found(_request, error: NotFound):
+        return JSONResponse({"detail": str(error)}, status_code=404)
+
+    @app.exception_handler(Conflict)
+    async def conflict(_request, error: Conflict):
+        return JSONResponse({"detail": str(error)}, status_code=409)
+
+    db = Depends(store)
+
+    @app.get("/api/info", operation_id="getInfo", response_model=models.AppInfo)
+    def info(data: Store = db):
+        return {"version": VERSION, "data_folder": str(data.path.parent), "database_file": str(data.path),
+                **data.counts()}
+
+    # --- imports -------------------------------------------------------------
+
+    @app.post("/api/imports/preview", operation_id="previewImport", response_model=models.ImportPreview)
+    def preview_import(upload: models.CsvUpload, data: Store = db):
+        result = parse_upload(upload)
+        known = data.known_fingerprints([row.fingerprint for row in result.rows])
+        existing = {item["key"]: item for item in data.list_accounts()}
+        first, last = date_range(result.rows)
+        newest = sorted(result.rows, key=lambda row: row.booking_date, reverse=True)[:PREVIEW_SAMPLE_ROWS]
+        duplicates = sum(row.fingerprint in known for row in result.rows)
+        return {
+            "file_name": upload.file_name, "format": result.format, "rows_total": len(result.rows),
+            "rows_new": len(result.rows) - duplicates, "rows_duplicate": duplicates,
+            "pending": result.pending,
+            "first_date": first and first.isoformat(), "last_date": last and last.isoformat(),
+            # A known account shows the name and kind the owner already gave it.
+            "accounts": [{**asdict(account), **({key: existing[account.key][key] for key in ("name", "kind")}
+                                                if account.key in existing else {}), "known": account.key in existing}
+                         for account in result.accounts],
+            "invertible": result.invertible,
+            "inverted": result.inverted,
+            "skipped": result.skipped[:20],
+            "sample": [{"booking_date": row.booking_date, "counterparty": row.counterparty, "purpose": row.purpose,
+                        "amount_cents": row.amount_cents, "currency": row.currency,
+                        "duplicate": row.fingerprint in known} for row in newest],
+        }
+
+    @app.post("/api/imports", operation_id="createImport", response_model=models.ImportRecord)
+    def create_import(upload: models.CsvUpload, data: Store = db):
+        result = parse_upload(upload)
+        return data.add_import(upload.file_name, result.format, result.rows, result.accounts,
+                               account_choice(upload, result.accounts))
+
+    # --- accounts ------------------------------------------------------------
+
+    @app.get("/api/accounts", operation_id="listAccounts", response_model=list[models.Account])
+    def list_accounts(data: Store = db):
+        return data.list_accounts()
+
+    @app.put("/api/accounts", operation_id="updateAccount", response_model=models.Account)
+    def update_account(change: models.AccountUpdate, data: Store = db):
+        return data.update_account(change.key, change.name, change.kind)
+
+    @app.get("/api/imports", operation_id="listImports", response_model=list[models.ImportRecord])
+    def list_imports(data: Store = db):
+        return data.list_imports()
+
+    @app.delete("/api/imports/{import_id}", operation_id="deleteImport", status_code=204)
+    def delete_import(import_id: int, data: Store = db):
+        data.delete_import(import_id)
+
+    # --- transactions --------------------------------------------------------
+
+    @app.get("/api/transactions", operation_id="listTransactions", response_model=list[models.Transaction])
+    def list_transactions(data: Store = db):
+        return data.list_transactions()
+
+    @app.patch("/api/transactions", operation_id="updateTransactions", response_model=models.UpdateResult)
+    def update_transactions(change: models.TransactionUpdate, data: Store = db):
+        updated = data.update_transactions(change.ids, category_id=change.category_id,
+                                           set_category=change.set_category, add_tags=change.add_tags,
+                                           remove_tags=change.remove_tags, note=change.note)
+        return {"updated": updated}
+
+    @app.get("/api/export", operation_id="exportTransactions", response_class=Response,
+             responses={200: {"content": {"text/csv": {}}}})
+    def export_transactions(data: Store = db):
+        categories = {item["id"]: item["name"] for item in data.list_categories()}
+        buffer = io.StringIO()
+        writer = csv.writer(buffer, delimiter=";")
+        writer.writerow(["Date", "Account", "Counterparty", "Counterparty IBAN", "Booking text", "Purpose",
+                         "Amount", "Currency", "Category", "Tags", "Note"])
+        for item in reversed(data.list_transactions()):
+            texts = [as_text(value) for value in (item["counterparty"], item["counterparty_iban"],
+                                                  item["booking_text"], item["purpose"])]
+            writer.writerow([item["booking_date"], item["account_iban"], *texts,
+                             f"{item['amount_cents'] / 100:.2f}".replace(".", ","), item["currency"],
+                             as_text(categories.get(item["category_id"], "")), as_text(", ".join(item["tags"])),
+                             as_text(item["note"])])
+        name = f"finance-dashboard-export-{date.today().isoformat()}.csv"
+        # A BOM makes Excel read the export as UTF-8 instead of the system code page.
+        return Response("﻿" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # --- categories ----------------------------------------------------------
+
+    @app.get("/api/categories", operation_id="listCategories", response_model=list[models.Category])
+    def list_categories(data: Store = db):
+        return data.list_categories()
+
+    @app.post("/api/categories", operation_id="createCategory", response_model=models.Category)
+    def create_category(values: models.CategoryInput, data: Store = db):
+        return data.save_category(values.model_dump())
+
+    @app.put("/api/categories/{category_id}", operation_id="updateCategory", response_model=models.Category)
+    def update_category(category_id: int, values: models.CategoryInput, data: Store = db):
+        return data.save_category(values.model_dump(), category_id)
+
+    @app.delete("/api/categories/{category_id}", operation_id="deleteCategory", status_code=204)
+    def delete_category(category_id: int, data: Store = db):
+        data.delete_category(category_id)
+
+    # --- rules ---------------------------------------------------------------
+
+    @app.get("/api/rules", operation_id="listRules", response_model=list[models.Rule])
+    def list_rules(data: Store = db):
+        return data.list_rules()
+
+    def checked(values: models.RuleInput) -> dict:
+        if values.match_type == "regex" and (problem := rules.regex_error(values.pattern)):
+            raise HTTPException(422, problem)
+        return values.model_dump()
+
+    @app.post("/api/rules", operation_id="createRule", response_model=models.Rule)
+    def create_rule(values: models.RuleInput, data: Store = db):
+        return data.save_rule(checked(values))
+
+    @app.put("/api/rules/{rule_id}", operation_id="updateRule", response_model=models.Rule)
+    def update_rule(rule_id: int, values: models.RuleInput, data: Store = db):
+        return data.save_rule(checked(values), rule_id)
+
+    @app.delete("/api/rules/{rule_id}", operation_id="deleteRule", status_code=204)
+    def delete_rule(rule_id: int, data: Store = db):
+        data.delete_rule(rule_id)
+
+    @app.post("/api/rules/test", operation_id="testRule", response_model=models.RuleTestResult)
+    def test_rule(values: models.RuleInput, data: Store = db):
+        candidate = rules.Rule(id=0, **{**checked(values), "tags": tuple(values.tags)})
+        found = rules.matching(candidate, data.stored_transactions())
+        names = sorted({item.counterparty or item.purpose[:40] for item in found})
+        return {"matches": len(found), "sample": names[:12]}
+
+    # --- tags ----------------------------------------------------------------
+
+    @app.get("/api/tags", operation_id="listTags", response_model=list[models.TagSummary])
+    def list_tags(data: Store = db):
+        return data.list_tags()
+
+    @app.post("/api/tags/rename", operation_id="renameTag", status_code=204)
+    def rename_tag(change: models.TagRename, data: Store = db):
+        data.rename_tag(change.old, change.new)
+
+    # ":path" because a tag may contain "/" ("Urlaub 2025/26"): the client sends it as %2F, and the
+    # router matches the decoded path, where a plain parameter stops at the slash (405).
+    @app.delete("/api/tags/{tag:path}", operation_id="deleteTag", status_code=204)
+    def delete_tag(tag: str, data: Store = db):
+        data.delete_tag(tag)
+
+    # --- recurring -----------------------------------------------------------
+
+    @app.get("/api/recurring", operation_id="listRecurring", response_model=list[models.RecurringSeries])
+    def list_recurring(data: Store = db):
+        saved = data.recurring_statuses()
+        found = recurring.detect(data.stored_transactions())
+        return [{**series.__dict__, "status": recurring.status_of(series, saved)} for series in found]
+
+    @app.put("/api/recurring/status", operation_id="setRecurringStatus", status_code=204)
+    def set_recurring_status(change: models.RecurringStatusInput, data: Store = db):
+        series = next((item for item in recurring.detect(data.stored_transactions()) if item.key == change.key), None)
+        if series is None:
+            raise NotFound("This recurring payment is no longer detected. Reload the page.")
+        data.set_recurring_status(change.key, change.status, series.transaction_ids)
+
+    @app.delete("/api/data", operation_id="resetData", status_code=204)
+    def reset_data(data: Store = db):
+        data.reset()
+
+    if DIST.is_dir():
+        app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
+    return app
+
+
+app = create_app()

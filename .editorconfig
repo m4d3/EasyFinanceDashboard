@@ -1,0 +1,16 @@
+# Mirrors .gitattributes: CRLF working tree on this Windows-first project,
+# LF in the repository. Keeps editors from silently fighting git.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.md]
+trim_trailing_whitespace = false
+
+# The SDK generator and the Python dependency resolver emit LF on every OS.
+[{frontend/src/api/generated/**,backend/requirements.txt}]
+end_of_line = lf

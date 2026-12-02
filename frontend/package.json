@@ -1,0 +1,37 @@
+{
+  "name": "finance-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "generate": "openapi-ts -i ../contracts/openapi.json -o src/api/generated"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.2.0",
+    "@tanstack/react-query": "^5.0.0",
+    "@tanstack/react-router": "^1.120.0",
+    "@tanstack/react-virtual": "^3.14.31",
+    "echarts": "^6.1.0",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "js-yaml": "4.3.2"
+  }
+}

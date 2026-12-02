@@ -1,0 +1,137 @@
+/** ECharts option builders shared by the analysis pages. Each takes plain data plus
+ * the current palette and returns an option; nothing here reads the DOM. */
+import type { EChartsCoreOption } from "echarts/core"
+import { formatDate, money, wholeMoney } from "@/lib/format"
+import { type CategoryAmount, type MonthFlow, byGroup } from "@/lib/stats"
+import { type Palette, axisStyle, baseOption } from "./EChart"
+
+const compact = (cents: number) => money(cents, { compact: true })
+type Tip = { seriesName: string; value: number | [string, number]; marker: string; axisValueLabel?: string; name?: string }
+
+function axisTooltip(params: Tip[]) {
+  const head = params[0]?.axisValueLabel ?? params[0]?.name ?? ""
+  return `<b>${head}</b><br/>` + params.map(item =>
+    `${item.marker}${item.seriesName}: <b>${money(Array.isArray(item.value) ? item.value[1] : item.value)}</b>`).join("<br/>")
+}
+
+/** Income and spending as paired bars per month with net as a line: one money axis. */
+export function cashFlowOption(flows: MonthFlow[], colors: Palette, extra?: { name: string; values: number[] }): EChartsCoreOption {
+  const axis = axisStyle(colors)
+  return {
+    ...baseOption(colors),
+    legend: { show: false },
+    tooltip: { ...baseOption(colors).tooltip as object, trigger: "axis", axisPointer: { type: "shadow" }, formatter: axisTooltip },
+    xAxis: { type: "category", data: flows.map(flow => formatDate(`${flow.month}-01`, "month")), ...axis, splitLine: { show: false } },
+    yAxis: { type: "value", ...axis, axisLine: { show: false }, axisLabel: { ...axis.axisLabel, formatter: compact } },
+    series: [
+      { name: "Income", type: "bar", data: flows.map(flow => flow.income), itemStyle: { color: colors.income, borderRadius: [4, 4, 0, 0] }, barGap: "8%", barMaxWidth: 22 },
+      { name: "Spending", type: "bar", data: flows.map(flow => flow.spending), itemStyle: { color: colors.spending, borderRadius: [4, 4, 0, 0] }, barMaxWidth: 22 },
+      { name: "Net", type: "line", data: flows.map(flow => flow.net), symbol: "circle", symbolSize: 7,
+        lineStyle: { color: colors.net, width: 2 }, itemStyle: { color: colors.net, borderColor: colors.card, borderWidth: 2 } },
+      ...(extra ? [{ name: extra.name, type: "line", data: extra.values, symbol: "none",
+        lineStyle: { color: colors.spending, width: 2, type: "dashed" }, itemStyle: { color: colors.spending } }] : []),
+    ],
+  }
+}
+
+export function balanceOption(points: [string, number][], colors: Palette): EChartsCoreOption {
+  const axis = axisStyle(colors)
+  return {
+    ...baseOption(colors),
+    tooltip: { ...baseOption(colors).tooltip as object, trigger: "axis",
+      formatter: (params: Tip[]) => `<b>${formatDate(String((params[0].value as [string, number])[0]), "medium")}</b><br/>Balance: <b>${money((params[0].value as [string, number])[1])}</b>` },
+    xAxis: { type: "time", min: "dataMin", max: "dataMax", ...axis, splitLine: { show: false },
+      axisLabel: { ...axis.axisLabel, formatter: (value: number) => formatDate(new Date(value).toISOString().slice(0, 10), "month") } },
+    yAxis: { type: "value", scale: true, ...axis, axisLine: { show: false }, axisLabel: { ...axis.axisLabel, formatter: compact } },
+    series: [{ name: "Balance", type: "line", data: points, showSymbol: false, step: "end",
+      lineStyle: { color: colors.series, width: 2 },
+      areaStyle: { color: { type: "linear", x: 0, y: 0, x2: 0, y2: 1, colorStops: [
+        { offset: 0, color: `${colors.series}40` }, { offset: 1, color: `${colors.series}00` }] } } }],
+  }
+}
+
+/** Where the money went: income sources -> budget -> spending groups (+ saved). */
+export function flowOption(income: CategoryAmount[], spending: CategoryAmount[], colors: Palette): EChartsCoreOption {
+  const totalIn = income.reduce((sum, item) => sum + item.amount, 0)
+  const totalOut = spending.reduce((sum, item) => sum + item.amount, 0)
+  // ECharts' sankey crashes ("setting 'dataIndex'") on two nodes with one name, so every node
+  // gets a column prefix and repeated names merge their amounts instead of adding a node.
+  const nodes = new Map<string, { name: string; itemStyle: { color: string } }>()
+  const links = new Map<string, { source: string; target: string; value: number }>()
+  const node = (name: string, color: string) => { if (!nodes.has(name)) nodes.set(name, { name, itemStyle: { color } }) }
+  const link = (source: string, target: string, value: number) => {
+    const key = `${source}\u0000${target}`
+    const entry = links.get(key) ?? { source, target, value: 0 }
+    entry.value += value
+    links.set(key, entry)
+  }
+  const budget = "mid:Money in"
+  node(budget, colors.net)
+  if (totalOut > totalIn) {
+    node("in:From reserves", colors.faint)
+    link("in:From reserves", budget, totalOut - totalIn)
+  }
+  for (const item of income) {
+    node(`in:${item.name}`, item.color)
+    link(`in:${item.name}`, budget, item.amount)
+  }
+  for (const { group, amount, categories } of byGroup(spending)) {
+    // A group takes the colour of its largest category.
+    node(`out:${group}`, categories[0].color)
+    link(budget, `out:${group}`, amount)
+  }
+  if (totalIn > totalOut) {
+    node("out:Saved", colors.income)
+    link(budget, "out:Saved", totalIn - totalOut)
+  }
+  const label = (name: string) => name.slice(name.indexOf(":") + 1)
+  return {
+    ...baseOption(colors),
+    tooltip: { ...baseOption(colors).tooltip as object, trigger: "item",
+      formatter: (params: { data: { source?: string; target?: string; value?: number; name?: string }; value: number; name: string }) =>
+        params.data.source ? `${label(params.data.source)} → ${label(params.data.target ?? "")}: <b>${money(params.value)}</b>`
+          : `${label(params.name)}: <b>${money(params.value)}</b>` },
+    series: [{
+      type: "sankey", left: 4, right: 150, top: 8, bottom: 8, nodeGap: 10, nodeWidth: 12, draggable: false,
+      emphasis: { focus: "adjacency" }, data: [...nodes.values()], links: [...links.values()],
+      lineStyle: { color: "gradient", opacity: 0.28, curveness: 0.5 },
+      // Whole euros: German compact notation keeps one decimal ("14.039,5 €"), unlike every other amount.
+      label: { color: colors.text, fontSize: 12, formatter: (params: { name: string; value: number }) => `${label(params.name)}  ${wholeMoney(params.value)}` },
+    }],
+  }
+}
+
+export function treemapOption(spending: CategoryAmount[], colors: Palette): EChartsCoreOption {
+  return {
+    ...baseOption(colors),
+    tooltip: { ...baseOption(colors).tooltip as object, formatter: (params: { name: string; value: number; treePathInfo: { name: string }[] }) =>
+      `${params.treePathInfo.slice(1).map(node => node.name).join(" › ")}: <b>${money(params.value)}</b>` },
+    series: [{
+      type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false }, width: "100%", height: "100%",
+      itemStyle: { borderColor: colors.card, borderWidth: 2, gapWidth: 2, borderRadius: 4 },
+      upperLabel: { show: true, height: 22, color: colors.text, fontWeight: 600 },
+      levels: [{ itemStyle: { borderColor: colors.card, borderWidth: 3, gapWidth: 3 }, upperLabel: { show: true, color: colors.text, backgroundColor: colors.muted } },
+        { itemStyle: { borderColor: colors.card, borderWidth: 2, gapWidth: 2 } }],
+      // A dark halo keeps white labels readable on the light hues (yellow, aqua) of the palette.
+      label: { color: "#fff", textBorderColor: "rgba(0,0,0,.45)", textBorderWidth: 2, fontSize: 12, formatter: (params: { name: string; value: number }) => `${params.name}\n${wholeMoney(params.value)}` },
+      data: byGroup(spending).map(({ group, amount, categories }) => ({
+        name: group, value: amount, itemStyle: { color: colors.muted },
+        children: categories.map(item => ({ name: item.name, value: item.amount, categoryId: item.id, itemStyle: { color: item.color } })),
+      })),
+    }],
+  }
+}
+
+/** Running spending through a month against comparison lines; a null value leaves that day undrawn. */
+export function cumulativeOption(days: number, lines: { name: string; values: (number | null)[]; color: string; dashed?: boolean }[], colors: Palette): EChartsCoreOption {
+  const axis = axisStyle(colors)
+  return {
+    ...baseOption(colors),
+    tooltip: { ...baseOption(colors).tooltip as object, trigger: "axis",
+      formatter: (params: Tip[]) => `<b>Day ${params[0]?.name}</b><br/>` + params.map(item => `${item.marker}${item.seriesName}: <b>${money(item.value as number)}</b>`).join("<br/>") },
+    xAxis: { type: "category", data: Array.from({ length: days }, (_, index) => String(index + 1)), ...axis, splitLine: { show: false } },
+    yAxis: { type: "value", ...axis, axisLine: { show: false }, axisLabel: { ...axis.axisLabel, formatter: compact } },
+    series: lines.map(line => ({ name: line.name, type: "line", data: line.values, showSymbol: false,
+      lineStyle: { color: line.color, width: 2, type: line.dashed ? "dashed" : "solid" }, itemStyle: { color: line.color } })),
+  }
+}

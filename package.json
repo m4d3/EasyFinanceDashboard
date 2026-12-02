@@ -1,0 +1,17 @@
+{
+  "name": "easy-finance-dashboard",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "bootstrap": "python scripts/app.py install",
+    "api": "python scripts/app.py api",
+    "dev": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "bundle:windows": "python scripts/build_windows.py",
+    "prestart": "npm run build",
+    "start": "python scripts/app.py serve",
+    "generate": "python scripts/app.py generate",
+    "check:app": "python scripts/app.py check",
+    "test:browser": "python scripts/app.py browser"
+  }
+}
