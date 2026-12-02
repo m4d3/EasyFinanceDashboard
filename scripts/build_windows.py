@@ -38,6 +38,9 @@ def main():
             raise SystemExit("Packaged executable must use the Windows GUI subsystem.")
     subprocess.run([exe, "--smoke-test"], cwd=build, timeout=120, check=True)
     print(f"Verified {exe}")
+    # The bundled packages' licenses require their texts beside every binary copy.
+    subprocess.run([python, "-m", "scripts.third_party_notices", str(exe.parent / "THIRD_PARTY_NOTICES.txt")],
+                   cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":

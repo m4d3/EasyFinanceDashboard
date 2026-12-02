@@ -19,7 +19,7 @@ For screenshots and demos, `python -m scripts.demo_database build/demo/FinanceDa
 
 ## Build the Windows program
 
-Run `npm run bootstrap` once, then `npm run bundle:windows`. This builds **dist/FinanceDashboard.exe**. The build starts the program on a temporary loopback port and checks that it serves the page, its assets and the API schema, and that the API refuses requests without the session cookie. [The Windows program](user-guide.md#the-windows-program) describes its options.
+Run `npm run bootstrap` once, then `npm run bundle:windows`. This builds **dist/FinanceDashboard.exe**. The build starts the program on a temporary loopback port and checks that it serves the page, its assets and the API schema, and that the API refuses requests without the session cookie. It then writes **dist/THIRD_PARTY_NOTICES.txt** with the license text of every bundled component (`python -m scripts.third_party_notices <file>`); ship it with every copy of the exe. [The Windows program](user-guide.md#the-windows-program) describes its options.
 
 ## Tests
 

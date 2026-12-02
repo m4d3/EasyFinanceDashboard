@@ -63,3 +63,7 @@ npm run bundle:windows   # builds dist/FinanceDashboard.exe
 ```
 
 [Development](docs/development.md) covers the code map, the tests and the demo data. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
+## License
+
+EasyFinanceDashboard is free software: you can redistribute it and modify it under the terms of the [GNU General Public License](LICENSE), version 3 or (at your option) any later version. It comes without any warranty. The program bundles third-party components under their own licenses; `THIRD_PARTY_NOTICES.txt` beside the exe lists them with their license texts.

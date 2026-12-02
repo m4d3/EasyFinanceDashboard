@@ -38,3 +38,7 @@ After a change to the API models or routes, run `npm run generate` and commit `c
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `perf:`, `test:`, `build:`, `chore:`.
 - Update [docs/user-guide.md](docs/user-guide.md) in the same pull request when a user-visible control is added, renamed or changed.
 - Add or update a test that checks the effect of the change.
+
+## License of contributions
+
+The project is licensed under the [GNU General Public License, version 3 or later](LICENSE). By opening a pull request, you agree that your contribution is licensed under the same terms.
