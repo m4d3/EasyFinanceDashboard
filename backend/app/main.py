@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections.abc import Callable
 import csv
 from dataclasses import asdict
 from datetime import date
@@ -23,17 +24,23 @@ import threading
 from types import SimpleNamespace
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as HttpError
 
 from . import models, recurring, rules
-from .csv_import import CsvFormatError, date_range, parse_csv
+from .camt import is_xml, parse_camt
+from .csv_import import date_range, parse_csv
+from .csv_mapping import Assignment, fits, layout_of, parse_mapped
+from .messages import AppError, BadRequest, Conflict, MessageCode, NotFound, Unprocessable, render
 from .paths import (DATABASE_NAME, ENVIRONMENT_OVERRIDE, DataLocation, checked_folder, data_folder, data_location,
-                    keep_private, save_folder)
-from .store import AccountChoice, Conflict, NotFound, Store
+                    keep_database_private, keep_private, same_folder, save_folder)
+from .store import AccountChoice, Store
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 CONTENT_SECURITY_POLICY = (
@@ -47,8 +54,13 @@ CONTENT_SECURITY_POLICY = (
 SESSION_COOKIE = "fd_session"
 SESSION_PATH = "/api/session"
 SESSION_TOKEN_VARIABLE = "FINANCE_DASHBOARD_SESSION_TOKEN"
-SESSION_MISSING = "Open the app from its own window, or use the link printed in the terminal."
+SESSION_MISSING = render(MessageCode.SESSION_MISSING, {})
+# Statuses that carry the body of models.ApiError; the contract lists them on every route so the
+# generated client types the error's `code`.
+ERROR_STATUSES = (400, 401, 403, 404, 409, 422)
 PREVIEW_SAMPLE_ROWS = 8
+# Rejected lines the preview quotes; skipped_count carries how many there are in all.
+SKIPPED_EXAMPLES = 20
 # Spreadsheets run a cell that starts with one of these as a formula (OWASP "CSV injection"), and
 # payee and purpose texts are written by whoever sent the money.
 FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
@@ -59,22 +71,70 @@ def as_text(value: str) -> str:
     return f"'{value}" if value.startswith(FORMULA_START) else value
 
 
+def decimal_comma(cents: int) -> str:
+    """An amount cell of the CSV export, "-12,34", as German banks write their own exports."""
+    return f"{cents / 100:.2f}".replace(".", ",")
+
+
+UNCATEGORISED_FILTER = -1  # the page's id for "no category" in a category filter (frontend lib/stats.ts)
+
+
+def export_part_filter(selection: models.ExportSelection) -> Callable[[int | None], bool] | None:
+    """Which parts of a split booking the page's category filter selects, as the page itself counts them
+    (frontend `matchedCents`): inside the chosen categories, and uncategorised when that filter is on.
+    None when the page filters by no category, so every part is written."""
+    if selection.categories is None and not selection.uncategorised:
+        return None
+    chosen = None if selection.categories is None else set(selection.categories)
+
+    def selects(category_id: int | None) -> bool:
+        key = UNCATEGORISED_FILTER if category_id is None else category_id
+        return (chosen is None or key in chosen) and (not selection.uncategorised or key == UNCATEGORISED_FILTER)
+    return selects
+
+
+def error_response(status: int, code: MessageCode, detail=None, **params) -> JSONResponse:
+    """The body every error answers with: the English `detail` (rendered from the code's template unless
+    given), then `code` and `params` for the UI to translate."""
+    return JSONResponse({"detail": render(code, params) if detail is None else detail,
+                         "code": code, "params": params}, status_code=status)
+
+
+def failing_fields(problems: list[dict]) -> str:
+    """The fields a rejected request got wrong, each once in the order met, as "name, color". `loc` starts
+    with where the value came from (body, query, path); a list item's position is left out. A problem that
+    names no field (a body that is not JSON at all) falls back to that origin."""
+    names = {".".join(str(part) for part in problem["loc"][1:] if not isinstance(part, int))
+             or str(problem["loc"][0]): None for problem in problems if problem["loc"]}
+    return ", ".join(names)
+
+
 def decode_upload(upload: models.CsvUpload) -> bytes:
     try:
         return base64.b64decode(upload.content_base64, validate=True)
     except (binascii.Error, ValueError):
-        raise HTTPException(400, "The file could not be transferred. Choose it again.") from None
+        raise BadRequest(MessageCode.UPLOAD_UNREADABLE) from None
+
+
+def assignment_of(mapping: models.ColumnMapping) -> Assignment:
+    return Assignment(dict(mapping.columns), mapping.month_first, mapping.invert, mapping.currency)
 
 
 def parse_upload(upload: models.CsvUpload):
-    try:
-        result = parse_csv(decode_upload(upload), upload.file_name, invert=upload.invert)
-    except CsvFormatError as error:
-        raise HTTPException(422, str(error)) from None
+    """The file's bookings, from the parser its content calls for: a CAMT.053 statement is XML, and a CSV
+    layout no profile recognises reads through the owner's column assignment. Chosen here, not in
+    csv_import, because camt and csv_mapping build csv_import's rows; the reverse import would be a cycle."""
+    content = decode_upload(upload)
+    if is_xml(content):
+        result = parse_camt(content)
+    elif upload.mapping:
+        result = parse_mapped(content, upload.file_name, assignment_of(upload.mapping))
+    else:
+        result = parse_csv(content, upload.file_name, invert=upload.invert)
+    if not result.rows and result.pending:
+        raise Unprocessable(MessageCode.ONLY_PENDING_TRANSACTIONS, pending=result.pending)
     if not result.rows:
-        hint = f" It holds {result.pending} pending bookings; import it again once the bank has booked them." \
-            if result.pending else " Export a time range that has transactions."
-        raise HTTPException(422, "The file contains no booked transactions." + hint)
+        raise Unprocessable(MessageCode.NO_BOOKED_TRANSACTIONS)
     return result
 
 
@@ -98,9 +158,19 @@ def session_url(origin: str, session_token: str) -> str:
 def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LOOPBACK_HOSTS,
                session_token: str | None = None) -> FastAPI:
     """With a session token, every API request must carry it as a cookie; without one (tests) the API is open."""
-    app = FastAPI(title="Finance Dashboard", version=VERSION)
-    state = SimpleNamespace(store=None, location=None)
+    app = FastAPI(title="Finance Dashboard", version=VERSION,
+                  responses={status: {"model": models.ApiError} for status in ERROR_STATUSES})
+    state = SimpleNamespace(store=None, location=None, own_folder=None)
     opening = threading.Lock()
+
+    def secure(database: Path) -> None:
+        """Limit the database to the owner. The app's own folder is limited as a whole, so every file
+        SQLite adds beside the database inherits that; a folder the owner chose in Settings may hold
+        other people's files, so there only the database's own files change."""
+        if same_folder(database.parent, state.own_folder):
+            keep_private(database.parent)
+        else:
+            keep_database_private(database)
 
     def store() -> Store:
         # Opened on first use so exporting the OpenAPI contract never creates a database.
@@ -109,35 +179,38 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
         if state.store is None:
             with opening:
                 if state.store is None:
-                    location = DataLocation(data_dir) if data_dir else data_location(data_folder)
+                    state.own_folder = data_dir or data_folder()
+                    location = DataLocation(data_dir) if data_dir else data_location(lambda: state.own_folder)
                     location.folder.mkdir(parents=True, exist_ok=True)
-                    keep_private(location.folder)
+                    secure(location.folder / DATABASE_NAME)
                     state.store = Store(location.folder / DATABASE_NAME)
                     state.location = location
         return state.store
 
     def describe(data: Store) -> dict:
-        problem = None
+        problem, problem_code, problem_params = None, None, {}
         if state.location.unavailable:
-            problem = (f"The data folder {state.location.unavailable} or its database could not be opened, "
-                       f"so the app started with the folder below. Connect the drive that holds it and restart "
-                       f"the app, or choose a folder with Change folder.")
+            problem_code = MessageCode.DATA_FOLDER_UNAVAILABLE
+            problem_params = {"folder": str(state.location.unavailable)}
+            problem = render(problem_code, problem_params)
         return {"version": VERSION, "data_folder": str(data.path.parent), "database_file": str(data.path),
-                "data_folder_fixed": state.location.fixed, "data_folder_problem": problem, **data.counts()}
+                "database_id": data.database_id(), "data_folder_fixed": state.location.fixed, "data_folder_problem": problem,
+                "data_folder_problem_code": problem_code, "data_folder_problem_params": problem_params,
+                **data.counts()}
 
     @app.middleware("http")
     async def privacy_guard(request: Request, call_next):
         if urlsplit("//" + request.headers.get("host", "")).hostname not in allowed_hosts:
-            return JSONResponse({"detail": "This app only answers on its own loopback address."}, status_code=403)
+            return error_response(403, MessageCode.HOST_REFUSED)
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin and \
                 origin.split("://", 1)[-1] != request.headers.get("host"):
-            return JSONResponse({"detail": "Requests from other web pages are refused."}, status_code=403)
+            return error_response(403, MessageCode.ORIGIN_REFUSED)
         is_api = request.url.path.startswith("/api/")
         # The UI files hold no data, so only the API asks for the session cookie.
         if session_token and is_api and request.url.path != SESSION_PATH and \
                 not same_token(request.cookies.get(SESSION_COOKIE), session_token):
-            response = JSONResponse({"detail": SESSION_MISSING}, status_code=401)
+            response = error_response(401, MessageCode.SESSION_MISSING)
         else:
             response = await call_next(request)
         response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
@@ -152,19 +225,28 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
         @app.get(SESSION_PATH, include_in_schema=False)
         def open_session(token: str = ""):
             if not same_token(token, session_token):
-                return JSONResponse({"detail": SESSION_MISSING}, status_code=401)
+                return error_response(401, MessageCode.SESSION_MISSING)
             # 303 to "/" takes the token out of the address bar. No expiry: the cookie ends with the window.
             response = RedirectResponse("/", status_code=303)
             response.set_cookie(SESSION_COOKIE, session_token, httponly=True, samesite="strict", path="/")
             return response
 
-    @app.exception_handler(NotFound)
-    async def not_found(_request, error: NotFound):
-        return JSONResponse({"detail": str(error)}, status_code=404)
+    @app.exception_handler(AppError)
+    async def app_error(_request, error: AppError):
+        return error_response(error.status, error.code, str(error), **error.params)
 
-    @app.exception_handler(Conflict)
-    async def conflict(_request, error: Conflict):
-        return JSONResponse({"detail": str(error)}, status_code=409)
+    @app.exception_handler(RequestValidationError)
+    async def request_invalid(_request, error: RequestValidationError):
+        # FastAPI's own `detail` (the list of problems) stays as it was.
+        return error_response(422, MessageCode.REQUEST_INVALID, jsonable_encoder(error.errors()),
+                              fields=failing_fields(error.errors()))
+
+    @app.exception_handler(HttpError)
+    async def request_failed(_request, error: HttpError):
+        # An unknown route or method: Starlette's own text stays as `detail`.
+        return JSONResponse({"detail": error.detail, "code": MessageCode.REQUEST_FAILED,
+                             "params": {"status": error.status_code}},
+                            status_code=error.status_code, headers=error.headers)
 
     db = Depends(store)
 
@@ -175,24 +257,18 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     @app.put("/api/data/folder", operation_id="changeDataFolder", response_model=models.AppInfo)
     def change_data_folder(change: models.DataFolderChange, data: Store = db):
         if state.location.fixed:
-            raise HTTPException(409, f"The environment variable {ENVIRONMENT_OVERRIDE} sets the data folder. "
-                                     "Remove it and restart the app to choose a folder here.")
-        try:
-            folder = checked_folder(change.folder, data.path.parent)
-        except ValueError as error:
-            raise HTTPException(422, str(error)) from None
+            raise Conflict(MessageCode.FOLDER_FIXED_BY_ENVIRONMENT, variable=ENVIRONMENT_OVERRIDE)
+        folder = checked_folder(change.folder, data.path.parent)
         target = folder / DATABASE_NAME
-        if change.mode == "move" and target.exists():
-            raise Conflict(f"{folder} already holds a database, and moving would overwrite it. "
-                           "Choose another folder, or use the database in that folder.")
+        # A move into a folder that already holds a database is refused by move_to's Conflict (409):
+        # checked here first, another app instance could still take the folder before the copy.
         if change.mode == "use" and not target.is_file():
-            raise HTTPException(422, f"{folder} holds no database to use. Move your database there instead.")
-        keep_private(folder)
+            raise Unprocessable(MessageCode.FOLDER_HAS_NO_DATABASE, folder=str(folder))
         try:
-            (data.move_to if change.mode == "move" else data.use)(target, lambda: save_folder(folder))
+            (data.move_to if change.mode == "move" else data.use)(target, lambda: save_folder(folder), secure)
         except (OSError, sqlite3.Error) as error:
-            raise HTTPException(422, f"The database could not be {'moved' if change.mode == 'move' else 'opened'} "
-                                     f"({error}). The app keeps using {data.path}. Choose another folder.") from None
+            failed = MessageCode.DATABASE_MOVE_FAILED if change.mode == "move" else MessageCode.DATABASE_OPEN_FAILED
+            raise Unprocessable(failed, reason=str(error), path=str(data.path)) from None
         state.location = DataLocation(folder)
         return describe(data)
 
@@ -201,33 +277,62 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     @app.post("/api/imports/preview", operation_id="previewImport", response_model=models.ImportPreview)
     def preview_import(upload: models.CsvUpload, data: Store = db):
         result = parse_upload(upload)
-        known = data.known_fingerprints([row.fingerprint for row in result.rows])
+        # A booking stored under an earlier identity of its row counts as already imported, as the import finds it.
+        matches = data.match(result.rows, result.accounts)
+        known = {row.fingerprint for row, match in zip(result.rows, matches) if match}
         existing = {item["key"]: item for item in data.list_accounts()}
+        # A known account shows the name and kind the owner already gave it; one the import creates in place
+        # of an account it replaces shows what it takes over, decided as the import decides it.
+        named = {key: carried._asdict() for key, carried in data.carried(result.rows, matches, result.accounts).items()}
+        named.update({key: {field: item[field] for field in ("name", "kind")} for key, item in existing.items()})
         first, last = date_range(result.rows)
         newest = sorted(result.rows, key=lambda row: row.booking_date, reverse=True)[:PREVIEW_SAMPLE_ROWS]
         duplicates = sum(row.fingerprint in known for row in result.rows)
         return {
             "file_name": upload.file_name, "format": result.format, "rows_total": len(result.rows),
             "rows_new": len(result.rows) - duplicates, "rows_duplicate": duplicates,
+            "new_fingerprints": [row.fingerprint for row in result.rows if row.fingerprint not in known],
             "pending": result.pending,
             "first_date": first and first.isoformat(), "last_date": last and last.isoformat(),
-            # A known account shows the name and kind the owner already gave it.
-            "accounts": [{**asdict(account), **({key: existing[account.key][key] for key in ("name", "kind")}
-                                                if account.key in existing else {}), "known": account.key in existing}
+            "accounts": [{**asdict(account), **named.get(account.key, {}), "known": account.key in existing}
                          for account in result.accounts],
             "invertible": result.invertible,
             "inverted": result.inverted,
-            "skipped": result.skipped[:20],
+            "skipped": result.skipped[:SKIPPED_EXAMPLES],
+            "skipped_details": [asdict(item) for item in result.skipped_details[:SKIPPED_EXAMPLES]],
+            "skipped_count": len(result.skipped),
             "sample": [{"booking_date": row.booking_date, "counterparty": row.counterparty, "purpose": row.purpose,
                         "amount_cents": row.amount_cents, "currency": row.currency,
                         "duplicate": row.fingerprint in known} for row in newest],
+            "mapping_notes": result.notes,
         }
 
     @app.post("/api/imports", operation_id="createImport", response_model=models.ImportRecord)
     def create_import(upload: models.CsvUpload, data: Store = db):
         result = parse_upload(upload)
-        return data.add_import(upload.file_name, result.format, result.rows, result.accounts,
-                               account_choice(upload, result.accounts))
+        record = data.add_import(upload.file_name, result.format, result.rows, result.accounts,
+                                 account_choice(upload, result.accounts))
+        if upload.mapping and result.layout:
+            # Saved once the import worked, so the next export of this layout is read the same way.
+            data.save_column_mapping(result.layout, upload.mapping.model_dump())
+        return record
+
+    @app.post("/api/imports/layout", operation_id="readImportLayout", response_model=models.ImportLayout)
+    def read_import_layout(upload: models.CsvUpload, data: Store = db):
+        """The columns of a CSV file the preview did not recognise, and the assignment saved for them."""
+        content = decode_upload(upload)
+        if is_xml(content):
+            return {"columns": [], "saved": None, "suggested": {}}  # a statement has fields, not columns
+        layout = layout_of(content)
+        saved = data.column_mapping(layout.key)
+        try:
+            # Checked again on reuse: a saved assignment an older version wrote may no longer be valid.
+            saved = models.ColumnMapping.model_validate(saved) if saved else None
+        except ValueError:
+            saved = None
+        if saved and not fits(layout, saved.columns):
+            saved = None
+        return {"columns": [asdict(item) for item in layout.columns], "saved": saved, "suggested": layout.suggested}
 
     # --- accounts ------------------------------------------------------------
 
@@ -253,33 +358,75 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     def list_transactions(data: Store = db):
         return data.list_transactions()
 
-    @app.patch("/api/transactions", operation_id="updateTransactions", response_model=models.UpdateResult)
+    # Excluding defaults leaves `skipped` out while it is 0, so an edit without split bookings answers as before.
+    @app.patch("/api/transactions", operation_id="updateTransactions", response_model=models.UpdateResult,
+               response_model_exclude_defaults=True)
     def update_transactions(change: models.TransactionUpdate, data: Store = db):
+        skipped: list[int] = []
         updated = data.update_transactions(change.ids, category_id=change.category_id,
                                            set_category=change.set_category, add_tags=change.add_tags,
-                                           remove_tags=change.remove_tags, note=change.note)
-        return {"updated": updated}
+                                           remove_tags=change.remove_tags, note=change.note, skipped=skipped)
+        return {"updated": updated, "skipped": len(skipped)}
 
-    @app.get("/api/export", operation_id="exportTransactions", response_class=Response,
-             responses={200: {"content": {"text/csv": {}}}})
-    def export_transactions(data: Store = db):
+    @app.put("/api/transactions/{transaction_id}/split", operation_id="splitTransaction", status_code=204)
+    def split_transaction(transaction_id: int, split: models.SplitInput, data: Store = db):
+        data.set_split(transaction_id, [(part.category_id, part.amount_cents) for part in split.parts])
+
+    @app.delete("/api/transactions/{transaction_id}/split", operation_id="removeTransactionSplit", status_code=204)
+    def remove_transaction_split(transaction_id: int, data: Store = db):
+        data.remove_split(transaction_id)
+
+    def csv_download(items: list[dict], data: Store, file_stem: str,
+                     part_filter: Callable[[int | None], bool] | None = None) -> Response:
+        """The CSV of `items` in the order given: the one formatter behind both exports, so a spreadsheet
+        sees the same columns, decimal commas and formula guards whichever button produced the file.
+        A split booking takes one row per part, with that part's category and amount; every row names
+        its booking's id and whole amount, so the parts of one booking add up to it again.
+        `part_filter` keeps only the parts whose category it accepts (a category-filtered page); a booking
+        without parts always keeps its one row, as the page lists it whole."""
         categories = {item["id"]: item["name"] for item in data.list_categories()}
         buffer = io.StringIO()
         writer = csv.writer(buffer, delimiter=";")
         writer.writerow(["Date", "Account", "Counterparty", "Counterparty IBAN", "Booking text", "Purpose",
-                         "Amount", "Currency", "Category", "Tags", "Note"])
-        for item in reversed(data.list_transactions()):
+                         "Amount", "Currency", "Category", "Tags", "Note", "Booking ID", "Booking amount"])
+        for item in items:
             # Every text column is guarded, the account and currency too: both come from the imported file.
             texts = [as_text(value) for value in (item["account_iban"], item["counterparty"],
                                                   item["counterparty_iban"], item["booking_text"], item["purpose"])]
-            writer.writerow([item["booking_date"], *texts,
-                             f"{item['amount_cents'] / 100:.2f}".replace(".", ","), as_text(item["currency"]),
-                             as_text(categories.get(item["category_id"], "")), as_text(", ".join(item["tags"])),
-                             as_text(item["note"])])
-        name = f"finance-dashboard-export-{date.today().isoformat()}.csv"
+            parts = item["splits"] or [{"category_id": item["category_id"], "amount_cents": item["amount_cents"]}]
+            if part_filter and item["splits"]:
+                parts = [part for part in parts if part_filter(part["category_id"])]
+            for part in parts:
+                writer.writerow([item["booking_date"], *texts, decimal_comma(part["amount_cents"]),
+                                 as_text(item["currency"]), as_text(categories.get(part["category_id"], "")),
+                                 as_text(", ".join(item["tags"])), as_text(item["note"]), item["id"],
+                                 decimal_comma(item["amount_cents"])])
+        name = f"{file_stem}-{date.today().isoformat()}.csv"
         # A BOM makes Excel read the export as UTF-8 instead of the system code page.
         return Response("﻿" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/export", operation_id="exportTransactions", response_class=Response,
+             responses={200: {"content": {"text/csv": {}}}})
+    def export_transactions(data: Store = db):
+        return csv_download(list(reversed(data.list_transactions())), data, "finance-dashboard-export")
+
+    @app.post("/api/export", operation_id="exportTransactionSelection", response_class=Response,
+              responses={200: {"content": {"text/csv": {}}}})
+    def export_transaction_selection(selection: models.ExportSelection, data: Store = db):
+        """Exactly the bookings the Transactions page shows, in its order. The ids travel in the body, never
+        in the address, and one that no longer exists refuses the whole export instead of dropping its row.
+        The refusal says how many are gone when only some are, so the owner can tell a stale page from an
+        emptied one."""
+        by_id = {item["id"]: item for item in data.list_transactions()}
+        ids = list(dict.fromkeys(selection.ids))
+        missing = sum(booking_id not in by_id for booking_id in ids)
+        if missing == len(ids):
+            raise NotFound(MessageCode.BOOKINGS_NOT_FOUND)
+        if missing:
+            raise NotFound(MessageCode.BOOKINGS_PARTLY_MISSING, missing=missing)
+        return csv_download([by_id[booking_id] for booking_id in ids], data, "finance-dashboard-results",
+                            part_filter=export_part_filter(selection))
 
     # --- categories ----------------------------------------------------------
 
@@ -299,6 +446,20 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     def delete_category(category_id: int, data: Store = db):
         data.delete_category(category_id)
 
+    # --- monthly spending targets ----------------------------------------------
+
+    @app.get("/api/targets", operation_id="listSpendingTargets", response_model=list[models.SpendingTarget])
+    def list_targets(data: Store = db):
+        return data.list_targets()
+
+    @app.put("/api/targets", operation_id="setSpendingTarget", response_model=models.SpendingTarget)
+    def set_target(target: models.SpendingTarget, data: Store = db):
+        return data.set_target(target.category_id, target.month, target.amount_cents)
+
+    @app.delete("/api/targets/{category_id}/{month}", operation_id="deleteSpendingTarget", status_code=204)
+    def delete_target(category_id: int, month: models.Month, data: Store = db):
+        data.delete_target(category_id, month)
+
     # --- rules ---------------------------------------------------------------
 
     @app.get("/api/rules", operation_id="listRules", response_model=list[models.Rule])
@@ -309,7 +470,7 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
         if values.match_type == "regex" and (
                 problem := rules.regex_error(values.pattern)
                 or rules.slow_regex_error(values.pattern, values.field, data.stored_transactions())):
-            raise HTTPException(422, problem)
+            raise problem
         return values.model_dump()
 
     @app.post("/api/rules", operation_id="createRule", response_model=models.Rule)
@@ -350,16 +511,25 @@ def create_app(data_dir: Path | None = None, allowed_hosts: tuple[str, ...] = LO
     # --- recurring -----------------------------------------------------------
 
     @app.get("/api/recurring", operation_id="listRecurring", response_model=list[models.RecurringSeries])
-    def list_recurring(data: Store = db):
+    def list_recurring(account: str | None = None, data: Store = db):
         saved = data.recurring_statuses()
-        found = recurring.detect(data.stored_transactions())
+        found = detect_recurring(data, account)
         return [{**series.__dict__, "status": recurring.status_of(series, saved)} for series in found]
+
+    def detect_recurring(data: Store, account: str | None):
+        """Series from every booking, or from the bookings of one account when `account` names it:
+        count, typical amount and cadence then describe that account's payments alone."""
+        bookings = data.stored_transactions()
+        if not account:
+            return recurring.detect(bookings)
+        ids = {row["id"] for row in data.query("SELECT id FROM transactions WHERE account_iban = ?", (account,))}
+        return recurring.detect([item for item in bookings if item.id in ids], scope=account)
 
     @app.put("/api/recurring/status", operation_id="setRecurringStatus", status_code=204)
     def set_recurring_status(change: models.RecurringStatusInput, data: Store = db):
-        series = next((item for item in recurring.detect(data.stored_transactions()) if item.key == change.key), None)
+        series = next((item for item in detect_recurring(data, change.account) if item.key == change.key), None)
         if series is None:
-            raise NotFound("This recurring payment is no longer detected. Reload the page.")
+            raise NotFound(MessageCode.RECURRING_NOT_FOUND)
         data.set_recurring_status(change.key, change.status, series.transaction_ids)
 
     @app.delete("/api/data", operation_id="resetData", status_code=204)

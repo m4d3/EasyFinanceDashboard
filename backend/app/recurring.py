@@ -21,6 +21,7 @@ class Booking(Protocol):
     id: int
     booking_date: str
     amount_cents: int
+    currency: str
     counterparty: str
     counterparty_iban: str
     purpose: str
@@ -64,7 +65,9 @@ REGULARITY = 0.75
 # subscriptions apart.
 CLUSTER_RATIO = 0.15
 CLUSTER_FLOOR_CENTS = 300
-LEGAL_SUFFIXES = re.compile(r"\b(gmbh|co|kg|ag|se|ug|mbh|ev|ltd|inc|sarl|bv|sagt danke|europe|deutschland)\b")
+# The currency every amount is assumed to be in unless the export names another (csv_import).
+DEFAULT_CURRENCY = "EUR"
+LEGAL_SUFFIXES =re.compile(r"\b(gmbh|co|kg|ag|se|ug|mbh|ev|ltd|inc|sarl|bv|sagt danke|europe|deutschland)\b")
 
 
 @dataclass
@@ -75,6 +78,7 @@ class Series:
     cadence: str
     interval_days: float
     direction: str
+    currency: str
     count: int
     first_date: str
     last_date: str
@@ -96,7 +100,12 @@ def normalise_name(name: str) -> str:
 
 
 def group_key(booking: Booking) -> str:
+    """Bookings of one contract: the same payee or mandate, direction and currency. A currency
+    never joins another's series (12 USD and 7 EUR are not one price). EUR adds nothing to the
+    key, so a status saved before currencies were tracked still names its series."""
     direction = "in" if booking.amount_cents > 0 else "out"
+    if booking.currency != DEFAULT_CURRENCY:
+        direction += f":{booking.currency}"
     if booking.creditor_id and booking.mandate_ref:
         return f"m:{booking.creditor_id}:{booking.mandate_ref}:{direction}"
     name = normalise_name(booking.counterparty)
@@ -151,6 +160,7 @@ def as_series(key: str, bookings: list[Booking], cadence: Cadence, latest: date)
         cadence=cadence.name,
         interval_days=cadence.days,
         direction="in" if typical > 0 else "out",
+        currency=bookings[0].currency,
         count=len(bookings),
         first_date=bookings[0].booking_date,
         last_date=bookings[-1].booking_date,
@@ -184,9 +194,12 @@ def prune(cluster: list[Booking], cadence: Cadence) -> list[Booking]:
     return [booking for index, booking in enumerate(cluster) if on_schedule(index)]
 
 
-def detect(bookings: list[Booking]) -> list[Series]:
+def detect(bookings: list[Booking], scope: str = "") -> list[Series]:
+    """The series in `bookings`. A `scope` (the account the bookings were cut down to) is part of
+    every key: one merchant paid from two accounts is two series there, each with its own status."""
     if not bookings:
         return []
+    prefix = f"{scope}|" if scope else ""
     latest = max(date.fromisoformat(item.booking_date) for item in bookings)
     groups: dict[str, list[Booking]] = defaultdict(list)
     for booking in bookings:
@@ -198,7 +211,7 @@ def detect(bookings: list[Booking]) -> list[Series]:
         members.sort(key=lambda item: (item.booking_date, item.id))
         cadence = classify(gaps_of(members))
         if cadence and len(members) >= cadence.min_count:
-            found.append(as_series(f"{key}:{cadence.name}", prune(members, cadence), cadence, latest))
+            found.append(as_series(f"{prefix}{key}:{cadence.name}", prune(members, cadence), cadence, latest))
             continue
         for cluster in amount_clusters(members):
             cadence = classify(gaps_of(cluster))
@@ -208,7 +221,7 @@ def detect(bookings: list[Booking]) -> list[Series]:
             # year apart are chance, not a contract: clusters need three bookings.
             if cadence and len(cluster) >= max(cadence.min_count, 3):
                 bucket = round(abs(median(item.amount_cents for item in cluster)) / 100)
-                found.append(as_series(f"{key}:{cadence.name}:{bucket}", cluster, cadence, latest))
+                found.append(as_series(f"{prefix}{key}:{cadence.name}:{bucket}", cluster, cadence, latest))
     found.sort(key=lambda series: (not series.active, -abs(series.yearly_amount_cents)))
     return found
 
@@ -217,13 +230,31 @@ def detect(bookings: list[Booking]) -> list[Series]:
 SavedStatus = tuple[str, frozenset[int]]
 
 
+UNSCOPED_KEY = re.compile(r"[mni]:")
+
+
+def scope_of(key: str) -> str:
+    """The account a series key was cut down to by `detect`, "" for the series of all accounts.
+    An unscoped key starts with its group kind ("m:", "n:" or "i:", see `group_key`); a scoped one starts
+    with the account key, which may itself hold colons (`card:amex:1234`, `wallet:paypal`) but never
+    starts with a kind letter, and ends at the first "|". A mandate reference holding a "|" cannot
+    fake a scope, because the kind prefix is tested first."""
+    if UNSCOPED_KEY.match(key):
+        return ""
+    scope, bar, _ = key.partition("|")
+    return scope if bar else ""
+
+
 def status_of(series: Series, saved: dict[str, SavedStatus]) -> str:
-    """The owner's status for `series`: saved under its key, else under the saved series it shares
-    the most bookings with. The key names the cadence and, for an amount cluster, the amount, so a
-    price rise or a new cadence changes it while the payments stay the same."""
+    """The owner's status for `series`: saved under its key, else under the saved series of the SAME
+    scope (one account's view, or all accounts) it shares the most bookings with. The key names the
+    cadence and, for an amount cluster, the amount, so a price rise or a new cadence changes it while
+    the payments stay the same. Another scope's status never applies: ignoring a merchant in one
+    account's view must not hide it in the All-accounts view or in another account's."""
     if series.key in saved:
         return saved[series.key][0]
     ids = set(series.transaction_ids)
-    status, shared = max(((status, len(ids & booked)) for status, booked in saved.values()),
+    scope = scope_of(series.key)
+    status, shared = max(((status, len(ids & booked)) for key, (status, booked) in saved.items() if scope_of(key) == scope),
                          key=lambda item: item[1], default=("auto", 0))
     return status if shared else "auto"

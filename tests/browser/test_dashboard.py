@@ -61,8 +61,11 @@ def test_dashboard(app_url, tmp_path):
         channel = os.environ.get("UI_BROWSER_CHANNEL", "msedge" if os.name == "nt" else "chromium")
         browser = driver.chromium.launch(channel=channel)
         try:
-            # Reduced motion exercises that path and makes screenshots show finished charts.
-            page = browser.new_page(viewport={"width": 1440, "height": 950}, color_scheme="light", reduced_motion="reduce")
+            # Reduced motion exercises that path and makes screenshots show finished charts. The English
+            # locale pins the "Like Windows" language: on a German Windows the UI would otherwise turn
+            # German and the English link names this test clicks would not exist.
+            page = browser.new_page(viewport={"width": 1440, "height": 950}, color_scheme="light",
+                                    reduced_motion="reduce", locale="en-US")
             hosts, errors = set(), []
             page.on("request", lambda request: hosts.add(urlsplit(request.url).netloc))
             page.on("pageerror", lambda error: errors.append(str(error)))

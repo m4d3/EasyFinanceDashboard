@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { Link } from "@tanstack/react-router"
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, FileUp, Loader2 } from "lucide-react"
+import { useT } from "@/i18n"
 import { percent } from "@/lib/format"
 
 export function PageHead({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children?: ReactNode }) {
@@ -22,13 +23,14 @@ export function Card({ title, hint, actions, children, className = "" }:
 
 /** Change against a comparison value. `higherIsBetter` decides the colour, never the arrow. */
 export function Delta({ now, before, higherIsBetter }: { now: number; before: number; higherIsBetter: boolean }) {
+  const t = useT()
   if (!before) return null
   const change = (now - before) / Math.abs(before)
   if (!Number.isFinite(change) || Math.abs(change) < 0.005) return <span className="delta">±0 %</span>
   const good = change > 0 === higherIsBetter
   const Arrow = change > 0 ? ArrowUpRight : ArrowDownRight
   return <span className={`delta ${good ? "good" : "bad"}`}><Arrow size={13} aria-hidden/>{percent(Math.abs(change))}
-    <span className="sr-only">{change > 0 ? "higher" : "lower"}</span></span>
+    <span className="sr-only">{t(change > 0 ? "components.delta.higher" : "components.delta.lower")}</span></span>
 }
 
 export function Kpi({ label, value, note, icon }: { label: string; value: ReactNode; note?: ReactNode; icon?: ReactNode }) {
@@ -50,14 +52,16 @@ export function Dot({ color }: { color: string }) {
   return <i className="dot" style={{ background: color }} aria-hidden/>
 }
 
-export function Loading({ what = "data" }: { what?: string }) {
-  return <div className="empty" role="status"><Loader2 className="spin" size={22}/><p>Loading {what}…</p></div>
+export function Loading({ what }: { what?: string }) {
+  const t = useT()
+  return <div className="empty" role="status"><Loader2 className="spin" size={22}/><p>{t("components.loading", { what: what ?? t("components.loading.data") })}</p></div>
 }
 
 export function Failure({ error, retry }: { error: unknown; retry?: () => void }) {
+  const t = useT()
   return <div className="notice error row spread" role="alert">
-    <span className="row"><AlertTriangle size={16}/>{error instanceof Error ? error.message : "Something went wrong."}</span>
-    {retry && <button type="button" className="btn small" onClick={retry}>Retry</button>}
+    <span className="row"><AlertTriangle size={16}/>{error instanceof Error ? error.message : t("components.failure.generic")}</span>
+    {retry && <button type="button" className="btn small" onClick={retry}>{t("components.failure.retry")}</button>}
   </div>
 }
 
@@ -66,15 +70,16 @@ export function Empty({ icon, title, children, action }: { icon?: ReactNode; tit
 }
 
 export function NoData() {
+  const t = useT()
   return <section className="card welcome">
     <span className="brand-mark" style={{ width: 44, height: 44 }}><FileUp size={22}/></span>
-    <h1>Start with your bank export</h1>
+    <h1>{t("components.welcome.title")}</h1>
     <ol>
-      <li>In your online banking, open the account's transactions (Umsätze) and export them as CSV.</li>
-      <li>Drop the file on the Import page. It is read on this computer only; the file itself is never changed.</li>
-      <li>Starter categories and rules sort most bookings right away. Overlapping exports are merged without duplicates.</li>
+      <li>{t("components.welcome.step1")}</li>
+      <li>{t("components.welcome.step2")}</li>
+      <li>{t("components.welcome.step3")}</li>
     </ol>
-    <Link to="/import" className="btn primary"><FileUp size={16}/>Import a CSV file</Link>
+    <Link to="/import" className="btn primary"><FileUp size={16}/>{t("components.welcome.import")}</Link>
   </section>
 }
 
@@ -101,7 +106,8 @@ export function shade(value: number, max: number) {
 /** The ramp's own swatches from little to much. Words like "darker" would be wrong in one of the
  * two themes: dark mode steps the ramp the other way, from dim to bright. */
 export function HeatLegend() {
-  return <span className="heat-legend" aria-label="Colour scale from little to much spent">
-    Less{[1, 2, 3, 4, 5].map(level => <i key={level} style={{ background: `var(--seq-${level})` }}/>)}More
+  const t = useT()
+  return <span className="heat-legend" aria-label={t("components.heat.label")}>
+    {t("components.heat.less")}{[1, 2, 3, 4, 5].map(level => <i key={level} style={{ background: `var(--seq-${level})` }}/>)}{t("components.heat.more")}
   </span>
 }

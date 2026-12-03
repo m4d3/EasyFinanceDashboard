@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react"
 import { X } from "lucide-react"
+import { useT } from "@/i18n"
 
 interface Action { label: string; run: () => void }
 interface Toast { id: number; text: string; error?: boolean; actions?: Action[] }
@@ -15,6 +16,7 @@ const FeedbackContext = createContext<Feedback | null>(null)
 const TOAST_MS = 7000
 
 export function FeedbackProvider({ children }: { children: ReactNode }) {
+  const t = useT()
   const [toasts, setToasts] = useState<Toast[]>([])
   const [dialog, setDialog] = useState<(ConfirmOptions & { resolve: (ok: boolean) => void }) | null>(null)
   const sequence = useRef(0)
@@ -39,7 +41,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
         <p>{toast.text}</p>
         {toast.actions?.map(action => <button key={action.label} type="button" className="btn small"
           onClick={() => { action.run(); dismiss(toast.id) }}>{action.label}</button>)}
-        <button type="button" className="btn small icon ghost" aria-label="Dismiss" onClick={() => dismiss(toast.id)}><X size={14}/></button>
+        <button type="button" className="btn small icon ghost" aria-label={t("components.toast.dismiss")} onClick={() => dismiss(toast.id)}><X size={14}/></button>
       </div>)}
     </div>
     {dialog && <ConfirmDialog {...dialog} close={ok => { dialog.resolve(ok); setDialog(null) }}/>}
@@ -47,12 +49,13 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 }
 
 function ConfirmDialog({ title, body, confirm, danger, close }: ConfirmOptions & { close: (ok: boolean) => void }) {
+  const t = useT()
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current?.showModal() }, [])
   return <dialog ref={ref} className="confirm" onCancel={() => close(false)} aria-labelledby="confirm-title">
     <div className="body"><h2 id="confirm-title">{title}</h2><p>{body}</p></div>
     <div className="actions">
-      <button type="button" className="btn" onClick={() => close(false)} autoFocus>Cancel</button>
+      <button type="button" className="btn" onClick={() => close(false)} autoFocus>{t("components.dialog.cancel")}</button>
       <button type="button" className={`btn ${danger ? "danger solid" : "primary"}`} onClick={() => close(true)}>{confirm}</button>
     </div>
   </dialog>
@@ -60,6 +63,7 @@ function ConfirmDialog({ title, body, confirm, danger, close }: ConfirmOptions &
 
 export function useFeedback() {
   const context = useContext(FeedbackContext)
+  // ui-text-ignore: a developer error that never reaches a user, so it stays in English
   if (!context) throw new Error("useFeedback needs a FeedbackProvider")
   return context
 }

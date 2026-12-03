@@ -6,7 +6,8 @@ be written (the exe sits in Program Files), it falls back to %LOCALAPPDATA%.
 The owner may choose another folder in Settings; the environment variable
 FINANCE_DASHBOARD_DATA beats that choice, and the choice beats the defaults.
 """
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass
 import functools
@@ -17,6 +18,8 @@ from pathlib import Path
 import sys
 import tempfile
 
+from .messages import MessageCode, Unprocessable
+
 APP_NAME = "FinanceDashboard"
 ENVIRONMENT_OVERRIDE = "FINANCE_DASHBOARD_DATA"
 
@@ -26,6 +29,7 @@ DATABASE_NAME = "finance.sqlite3"
 # administrator can take any folder over anyway. SIDs, not names: names change with the Windows language.
 SYSTEM_SID, ADMINISTRATORS_SID = "S-1-5-18", "S-1-5-32-544"
 SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION = 1, 0x4, 0x80000000
+ERROR_FILE_EXISTS = 80
 
 
 def writable(folder: Path) -> bool:
@@ -40,11 +44,11 @@ def writable(folder: Path) -> bool:
         return False
 
 
-def keep_private(folder: Path) -> None:
-    """Let only the current Windows user, SYSTEM and Administrators open the folder and its files.
+def keep_private(path: Path) -> None:
+    """Let only the current Windows user, SYSTEM and Administrators open the folder and its files, or the file.
 
     The default ACL of a folder beside the exe, or of the source checkout, usually lets every user
-    of the PC read it, and with it every booking. A folder that grants anyone else is rewritten on
+    of the PC read it, and with it every booking. A path that grants anyone else is rewritten on
     each start. A drive without ACLs (FAT, some network shares) only logs a warning: the app still
     starts. Other systems keep their permissions."""
     if os.name != "nt":
@@ -52,11 +56,61 @@ def keep_private(folder: Path) -> None:
     try:
         user = current_user_sid()
         allowed = {user, SYSTEM_SID, ADMINISTRATORS_SID}
-        granted = granted_sids(folder)
+        granted = granted_sids(path)
         if granted is None or not granted <= allowed or user not in granted:
-            restrict(folder, user)
+            restrict(path, user)
     except OSError as error:
-        logging.getLogger(__name__).warning("Could not limit %s to your Windows account: %s", folder, error)
+        logging.getLogger(__name__).warning("Could not limit %s to your Windows account: %s", path, error)
+
+
+def keep_database_private(database: Path) -> None:
+    """Limit the database and the files SQLite left beside it, and nothing else in their folder.
+
+    For a folder the owner chose, which may hold other people's files: limiting the folder itself
+    replaced its ACL with a protected one, and Windows passed that down to every file already in it
+    (found 2026-12-03). The rollback journal of each write is limited by private_journal.
+
+    A database that does not exist yet (the first start) is created empty with the limited ACL, so
+    the file SQLite then fills never has the folder's inherited one, not even until the next start.
+    An empty file is a valid new SQLite database."""
+    if os.name == "nt" and not database.exists():
+        create_private_file(database)
+    keep_private(database)
+    for name in (f"{database.name}-journal", f"{database.name}-wal", f"{database.name}-shm"):
+        if (database.parent / name).exists():
+            keep_private(database.parent / name)
+
+
+@contextmanager
+def private_journal(database: Path) -> Iterator[None]:
+    """Run one write of `database` with its rollback journal already there and limited to the owner.
+
+    SQLite on Windows creates the journal with the folder's ACL and deletes it at the end of the write,
+    so in a shared folder every user could read the pages a write was changing. It opens a journal that
+    already exists as it is, so the limited ACL holds until the delete (measured 2026-12-03). Trap:
+    keeping one limited journal for good instead (journal_mode TRUNCATE or PERSIST) holds it open, and
+    any other program writing to the database then fails with "disk I/O error" (measured 2026-12-03).
+    WAL would keep its files limited too, but changes how a crash and a copy behave, and SQLite's
+    documentation rules it out on a network share. A database with no pages yet discards nothing either: its first write keeps
+    the limited journal (measured). Costs about 0.3 ms per write, against about 20 ms for the write."""
+    if os.name != "nt":
+        yield
+        return
+    journal = database.with_name(f"{database.name}-journal")
+    try:
+        create_private_file(journal)
+    except OSError as error:
+        logging.getLogger(__name__).warning("Could not limit %s to your Windows account: %s", journal, error)
+    try:
+        yield
+    finally:
+        # A write that changed no page never opened the journal, so the empty file is still there.
+        # SQLite ignores an empty journal; deleting it keeps the folder as SQLite would have left it.
+        try:
+            if journal.stat().st_size == 0:
+                journal.unlink()
+        except OSError:
+            pass  # gone already, or another program's write is using it now
 
 
 @functools.cache
@@ -67,6 +121,10 @@ def _windows_api():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
     advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
                                              ctypes.POINTER(wintypes.DWORD)]
@@ -145,13 +203,46 @@ def granted_sids(folder: Path) -> set[str] | None:
         kernel32.LocalFree(descriptor)
 
 
-def restrict(folder: Path, user: str) -> None:
-    """Replace the folder's ACL; protected, so the parent's entries no longer flow in. Windows passes
-    the new inheritable entries down to the files already inside."""
+def _private_sddl(folder: bool, user: str) -> str:
+    """Full control for the user, SYSTEM and Administrators only, protected so nothing is inherited."""
+    full_control = "(A;OICI;FA;;;{})" if folder else "(A;;FA;;;{})"
+    return "D:P" + "".join(full_control.format(sid) for sid in (user, SYSTEM_SID, ADMINISTRATORS_SID))
+
+
+def create_private_file(path: Path) -> None:
+    """Create the empty file `path` with the limited ACL set by CreateFileW itself, so no moment exists
+    in which it has the folder's inherited one. A file already there is left alone."""
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
+
+    advapi32, kernel32 = _windows_api()
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            _private_sddl(False, current_user_sid()), 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        generic_write, share_all, create_new, normal = 0x40000000, 0x7, 1, 0x80
+        handle = kernel32.CreateFileW(str(path), generic_write, share_all, ctypes.byref(attributes), create_new,
+                                      normal, None)
+        if handle == ctypes.c_void_p(-1).value:
+            error = ctypes.get_last_error()
+            if error != ERROR_FILE_EXISTS:
+                raise ctypes.WinError(error)
+            return
+        kernel32.CloseHandle(handle)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def restrict(path: Path, user: str) -> None:
+    """Replace the folder's or file's ACL; protected, so the parent's entries no longer flow in. Windows
+    passes a folder's new inheritable entries down to the files already inside."""
     from ctypes import wintypes
     advapi32, kernel32 = _windows_api()
-    full_control = "(A;OICI;FA;;;{})"
-    sddl = "D:P" + "".join(full_control.format(sid) for sid in (user, SYSTEM_SID, ADMINISTRATORS_SID))
+    sddl = _private_sddl(path.is_dir(), user)
     descriptor = ctypes.c_void_p()
     if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -160,7 +251,7 @@ def restrict(folder: Path, user: str) -> None:
         if not advapi32.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
                                                   ctypes.byref(defaulted)):
             raise ctypes.WinError(ctypes.get_last_error())
-        error = advapi32.SetNamedSecurityInfoW(str(folder), SE_FILE_OBJECT,
+        error = advapi32.SetNamedSecurityInfoW(str(path), SE_FILE_OBJECT,
                                                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                                                None, None, dacl, None)
         if error:
@@ -224,22 +315,24 @@ def same_folder(first: Path, second: Path) -> bool:
     return os.path.normcase(first.resolve()) == os.path.normcase(second.resolve())
 
 
+class FolderRefused(Unprocessable, ValueError):
+    """The folder the owner typed cannot hold the database; the message says what to do instead."""
+
+
 def checked_folder(text: str, current: Path) -> Path:
-    """The folder the owner typed, created if missing; ValueError says what to do instead."""
+    """The folder the owner typed, created if missing; FolderRefused says what to do instead."""
     folder = Path(text.strip())
     if not text.strip() or not folder.is_absolute():
-        raise ValueError("Enter the full path of a folder, starting with its drive, for example D:\\Finance.")
+        raise FolderRefused(MessageCode.FOLDER_NOT_ABSOLUTE)
     folder = folder.resolve()
     # The packaged exe unpacks itself to a temporary folder that Windows deletes when the app closes.
     unpacked = getattr(sys, "_MEIPASS", None)
     if unpacked and folder.is_relative_to(Path(unpacked).resolve()):
-        raise ValueError("This folder belongs to the running program and is deleted when it closes. "
-                         "Choose a folder in your user folder or on another drive.")
+        raise FolderRefused(MessageCode.FOLDER_IN_PROGRAM)
     if same_folder(folder, current):
-        raise ValueError("The database is already in this folder. Choose another one.")
+        raise FolderRefused(MessageCode.FOLDER_UNCHANGED)
     if not writable(folder):
-        raise ValueError(f"This app cannot create or write to {folder}. "
-                         "Choose a folder in your user folder or on a drive you can write to.")
+        raise FolderRefused(MessageCode.FOLDER_NOT_WRITABLE, folder=str(folder))
     return folder
 
 

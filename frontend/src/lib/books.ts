@@ -25,7 +25,16 @@ export function usePersisted<T>(key: string, fallback: T): [T, (value: T) => voi
 /** The month the Monthly page shows; the Overview and Yearly charts open it at a clicked month. */
 export const useShownMonth = () => usePersisted<string>("monthly.month", "")
 
+/** The account the sidebar selection narrows to: its key, "" for all accounts (also for a selection that no
+ * longer exists), null while the account list is not known yet. */
+export function accountScope(selected: string, accounts: Account[] | undefined) {
+  if (!accounts) return null
+  return accounts.some(item => item.key === selected) ? selected : ""
+}
+
 export interface Books {
+  /** The account key `txs` and `recurring` are narrowed to; "" for all accounts. */
+  scope: string
   /** Bookings of the accounts chosen in the sidebar, newest first. */
   txs: Transaction[]
   accounts: Account[]
@@ -33,7 +42,13 @@ export interface Books {
   balanceAccounts: Set<string>
   categories: Category[]
   ledger: Ledger
+  /** Empty until `recurringReady`: an empty list then means "not loaded", not "no recurring payments". */
   recurring: RecurringSeries[]
+  /** False while the series load or after their request failed; figures built from them must say so. */
+  recurringReady: boolean
+  /** Why the series are unavailable; null while they load. */
+  recurringError: unknown
+  retryRecurring: () => void
   earliest: string
   latest: string
 }
@@ -42,31 +57,49 @@ export interface Books {
 export function useBooks() {
   const transactions = useTransactions()
   const categories = useCategories()
-  const recurring = useRecurring()
   const accountList = useAccounts()
   const [account] = usePersisted<string>("account", "all")
+  // Series are detected per account on the server: filtering whole series by one member booking kept
+  // payments of the other accounts in their count, typical amount and cadence.
+  const scope = accountScope(account, accountList.data)
+  const recurring = useRecurring(scope)
+  const { loading, error, recurringReady, recurringError } = booksAvailability({ transactions, categories, accounts: accountList, recurring })
+  const { refetch: retryRecurring } = recurring
 
   const books = useMemo((): Books | null => {
     if (!transactions.data || !categories.data) return null
     const all = transactions.data
     const accounts = accountList.data ?? []
-    const txs = account === "all" || !accounts.some(item => item.key === account) ? all
-      : all.filter(tx => tx.account_iban === account)
+    const txs = scope ? all.filter(tx => tx.account_iban === scope) : all
     const balanceAccounts = new Set(accounts.length
       ? accounts.filter(item => item.has_balance).map(item => item.key)
       : all.filter(tx => tx.balance_cents != null).map(tx => tx.account_iban))
-    const ids = new Set(txs.map(tx => tx.id))
-    const series = (recurring.data ?? []).filter(item => item.transaction_ids.some(id => ids.has(id)))
     return {
-      txs, accounts, balanceAccounts, categories: categories.data, ledger: makeLedger(categories.data), recurring: series,
+      scope: scope ?? "", txs, accounts, balanceAccounts, categories: categories.data, ledger: makeLedger(categories.data),
+      recurring: recurringReady ? recurring.data ?? [] : [], recurringReady, recurringError, retryRecurring: () => void retryRecurring(),
       earliest: txs.at(-1)?.booking_date ?? "", latest: txs[0]?.booking_date ?? "",
     }
-  }, [transactions.data, categories.data, recurring.data, accountList.data, account])
+  }, [transactions.data, categories.data, recurring.data, recurringReady, recurringError, retryRecurring, accountList.data, scope])
 
-  const failed = transactions.error ?? categories.error
   return {
-    books, error: failed,
-    loading: transactions.isPending || categories.isPending,
-    retry: () => { void transactions.refetch(); void categories.refetch() },
+    books, error, loading,
+    // Only what failed is asked again; an answered query keeps its cache.
+    retry: () => { for (const query of [transactions, categories, accountList]) if (query.isError) void query.refetch() },
+  }
+}
+
+interface QueryState { data: unknown; error: unknown; isPending: boolean; isError: boolean }
+
+/** What the analysis pages may show. Transactions, categories and accounts are needed for every figure: while
+ * one is missing or failed the page shows loading or the error, never the combined books under one account.
+ * Recurring series only feed some figures, so their failure keeps the page up and marks just those figures
+ * unavailable: an empty fallback would read as a measured zero. */
+export function booksAvailability(queries: Record<"transactions" | "categories" | "accounts" | "recurring", QueryState>) {
+  const { transactions, categories, accounts, recurring } = queries
+  return {
+    loading: transactions.isPending || categories.isPending || accounts.isPending,
+    error: transactions.error ?? categories.error ?? accounts.error ?? null,
+    recurringReady: recurring.data !== undefined && !recurring.isError,
+    recurringError: recurring.error ?? null,
   }
 }

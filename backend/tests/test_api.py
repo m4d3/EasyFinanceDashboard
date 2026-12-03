@@ -170,7 +170,7 @@ def test_export_never_hands_a_spreadsheet_a_formula(loaded):
     rewe = next(item["id"] for item in loaded.get("/api/transactions").json() if item["counterparty"] == "REWE Markt GmbH")
     loaded.patch("/api/transactions", json={"ids": [rewe], "note": '=HYPERLINK("http://x","y")'})
     lines = loaded.get("/api/export").text.splitlines()
-    assert any(line.endswith(';"\'=HYPERLINK(""http://x"",""y"")"') for line in lines)
+    assert any(';"\'=HYPERLINK(""http://x"",""y"")";' in line for line in lines)
     # Amounts keep their sign: only text columns are guarded.
     assert all(not cell.startswith("=") for line in lines for cell in line.split(";"))
     assert any(";-" in line for line in lines)
@@ -188,7 +188,9 @@ def test_export_guards_every_text_column(loaded, tmp_path):
                    "WHERE id = ?", (rewe,))
     header, *rows = csv.reader(loaded.get("/api/export").text.lstrip("﻿").splitlines(), delimiter=";")
     row = dict(zip(header, next(row for row in rows if row[2] == "'+Counterparty")))
-    texts = {name: value for name, value in row.items() if name not in ("Date", "Amount")}
+    # The two columns the split-booking export added are numbers the app writes itself, not imported text.
+    assert (row["Booking ID"], row["Booking amount"]) == (str(rewe), row["Amount"])
+    texts = {name: value for name, value in row.items() if name not in ("Date", "Amount", "Booking ID", "Booking amount")}
     assert texts == {"Account": "'=Account", "Counterparty": "'+Counterparty", "Counterparty IBAN": "'-Iban",
                      "Booking text": "'@Text", "Purpose": "'=Purpose", "Currency": "'=Cur",
                      "Category": "'=Category", "Tags": "'=Tag", "Note": "'=Note"}

@@ -5,6 +5,8 @@ import { createHashHistory, createRootRoute, createRoute, createRouter, type Err
 import "@fontsource-variable/dm-sans"
 import "./styles.css"
 import "./lib/theme"
+import { useT } from "./i18n"
+import { useLocale } from "./lib/language"
 import { FeedbackProvider } from "./components/feedback"
 import { Sidebar } from "./components/Sidebar"
 import { Overview } from "./features/overview/Overview"
@@ -18,7 +20,10 @@ import { Settings } from "./features/settings/Settings"
 import { parseSearch } from "./lib/filters"
 
 function Shell() {
-  return <div className="shell">
+  // A language switch remounts the pages: figures formatted once and kept in a useMemo or a chart
+  // option would otherwise stay in the old locale. Data stays in the query cache, view state in storage.
+  const locale = useLocale()
+  return <div className="shell" key={locale}>
     <Sidebar/>
     <main className="main"><div className="page"><Outlet/></div></main>
   </div>
@@ -42,11 +47,12 @@ const routeTree = root.addChildren([
 ])
 /** Shown instead of a blank window when a page fails to render. */
 function PageError({ error }: ErrorComponentProps) {
+  const t = useT()
   return <section className="card welcome" role="alert">
-    <h1>This page could not be shown</h1>
+    <h1>{t("components.error.title")}</h1>
     <p className="muted">{error instanceof Error ? error.message : String(error)}</p>
-    <p className="muted">Reload the window. If it happens again, note what you did just before and report it together with this message.</p>
-    <button type="button" className="btn primary" onClick={() => location.reload()}>Reload</button>
+    <p className="muted">{t("components.error.body")}</p>
+    <button type="button" className="btn primary" onClick={() => location.reload()}>{t("components.error.reload")}</button>
   </section>
 }
 

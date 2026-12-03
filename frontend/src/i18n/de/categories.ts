@@ -1,0 +1,28 @@
+import type { categories as en } from "../en/categories"
+
+export const categories = {
+  "categories.salary": "Gehalt",
+  "categories.other_income": "Sonstige Einnahmen",
+  "categories.rent_housing": "Miete & Wohnen",
+  "categories.utilities": "Nebenkosten",
+  "categories.insurance": "Versicherungen",
+  "categories.phone_internet": "Telefon & Internet",
+  "categories.subscriptions": "Abonnements",
+  "categories.groceries": "Lebensmittel",
+  "categories.drugstore_health": "Drogerie & Gesundheit",
+  "categories.transport": "Mobilität",
+  "categories.dining_out": "Essen gehen",
+  "categories.shopping": "Shopping",
+  "categories.leisure_travel": "Freizeit & Reisen",
+  "categories.cash_withdrawal": "Bargeldabhebung",
+  "categories.fees_taxes": "Gebühren & Steuern",
+  "categories.savings_investments": "Sparen & Anlegen",
+  "categories.internal_transfer": "Interne Umbuchung",
+  "categories.card_settlement": "Kartenabrechnung",
+  "categories.group.income": "Einnahmen",
+  "categories.group.fixed_costs": "Fixkosten",
+  "categories.group.daily_life": "Alltag",
+  "categories.group.lifestyle": "Lebensstil",
+  "categories.group.other": "Sonstiges",
+  "categories.group.transfers": "Umbuchungen",
+} satisfies typeof en

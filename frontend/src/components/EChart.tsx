@@ -4,6 +4,7 @@ import { GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } f
 import * as echarts from "echarts/core"
 import type { ECElementEvent, EChartsCoreOption } from "echarts/core"
 import { SVGRenderer } from "echarts/renderers"
+import { useT } from "@/i18n"
 import { token, useResolvedTheme } from "@/lib/theme"
 
 // Only the chart types the app draws are bundled (~1/3 of the full library).
@@ -58,6 +59,7 @@ interface Props {
 /** An ECharts instance bound to a div. `build` receives the current theme's
  * colours and re-runs when the theme flips, so dark mode is chosen, not inverted. */
 export function EChart({ build, height, fill = false, label, onClick }: Props) {
+  const t = useT()
   const host = useRef<HTMLDivElement>(null)
   const chart = useRef<echarts.ECharts | null>(null)
   const theme = useResolvedTheme()
@@ -93,6 +95,6 @@ export function EChart({ build, height, fill = false, label, onClick }: Props) {
   return <div className={`chart-frame${fill ? " fill" : ""}`} style={fill ? { minHeight: height } : undefined}>
     <div ref={host} className="chart" role="img" aria-label={label}
       style={{ height: fill ? undefined : height, cursor: onClick ? "pointer" : undefined }}/>
-    {failed && <p className="notice error chart-failed" role="alert">This chart could not be drawn ({failed}). The other figures on the page are unaffected.</p>}
+    {failed && <p className="notice error chart-failed" role="alert">{t("components.chart.failed", { reason: failed })}</p>}
   </div>
 }

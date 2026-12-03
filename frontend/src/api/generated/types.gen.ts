@@ -40,6 +40,10 @@ export type Account = {
      * Has Balance
      */
     has_balance: boolean;
+    /**
+     * Moved From
+     */
+    moved_from?: Array<string>;
 };
 
 /**
@@ -61,6 +65,26 @@ export type AccountUpdate = {
 };
 
 /**
+ * ApiError
+ *
+ * The body of every error response. `detail` is the English text (a list of problems for
+ * code request_invalid) and stays for one release; the UI translates by `code` and `params`.
+ */
+export type ApiError = {
+    /**
+     * Detail
+     */
+    detail: string | Array<unknown>;
+    code: MessageCode;
+    /**
+     * Params
+     */
+    params: {
+        [key: string]: string | number | number;
+    };
+};
+
+/**
  * AppInfo
  */
 export type AppInfo = {
@@ -77,6 +101,10 @@ export type AppInfo = {
      */
     database_file: string;
     /**
+     * Database Id
+     */
+    database_id: string;
+    /**
      * Data Folder Fixed
      */
     data_folder_fixed?: boolean;
@@ -84,6 +112,13 @@ export type AppInfo = {
      * Data Folder Problem
      */
     data_folder_problem?: string | null;
+    data_folder_problem_code?: MessageCode | null;
+    /**
+     * Data Folder Problem Params
+     */
+    data_folder_problem_params?: {
+        [key: string]: string | number | number;
+    };
     /**
      * Transactions
      */
@@ -126,6 +161,14 @@ export type Category = {
      * Transaction Count
      */
     transaction_count: number;
+    /**
+     * Seed Key
+     */
+    seed_key?: string | null;
+    /**
+     * Group Key
+     */
+    group_key?: string | null;
 };
 
 /**
@@ -148,6 +191,32 @@ export type CategoryInput = {
      * Excluded
      */
     excluded?: boolean;
+};
+
+/**
+ * ColumnMapping
+ *
+ * The owner's assignment of an unrecognised CSV layout's columns, each named by its header text.
+ */
+export type ColumnMapping = {
+    /**
+     * Columns
+     */
+    columns: {
+        [key: string]: string;
+    };
+    /**
+     * Month First
+     */
+    month_first?: boolean | null;
+    /**
+     * Invert
+     */
+    invert?: boolean;
+    /**
+     * Currency
+     */
+    currency?: string;
 };
 
 /**
@@ -174,6 +243,7 @@ export type CsvUpload = {
      * Account Kind
      */
     account_kind?: 'checking' | 'savings' | 'credit_card' | 'wallet' | null;
+    mapping?: ColumnMapping | null;
 };
 
 /**
@@ -191,13 +261,44 @@ export type DataFolderChange = {
 };
 
 /**
- * HTTPValidationError
+ * ExportSelection
+ *
+ * The bookings to export, in the order the file lists them. The two category fields repeat the page's
+ * category filter: a split booking then writes only the parts that filter selects (Uncategorised is -1 in
+ * `categories`, as on the page), so the file sums to the page total. Without them every part is written.
  */
-export type HttpValidationError = {
+export type ExportSelection = {
     /**
-     * Detail
+     * Ids
      */
-    detail?: Array<ValidationError>;
+    ids: Array<number>;
+    /**
+     * Categories
+     */
+    categories?: Array<number> | null;
+    /**
+     * Uncategorised
+     */
+    uncategorised?: boolean;
+};
+
+/**
+ * ImportLayout
+ *
+ * The columns of a CSV file the importer did not recognise, for the owner to assign.
+ */
+export type ImportLayout = {
+    /**
+     * Columns
+     */
+    columns: Array<LayoutColumn>;
+    saved: ColumnMapping | null;
+    /**
+     * Suggested
+     */
+    suggested: {
+        [key: string]: string;
+    };
 };
 
 /**
@@ -224,6 +325,10 @@ export type ImportPreview = {
      * Rows Duplicate
      */
     rows_duplicate: number;
+    /**
+     * New Fingerprints
+     */
+    new_fingerprints: Array<string>;
     /**
      * Pending
      */
@@ -253,9 +358,21 @@ export type ImportPreview = {
      */
     skipped: Array<string>;
     /**
+     * Skipped Details
+     */
+    skipped_details: Array<SkippedLine>;
+    /**
+     * Skipped Count
+     */
+    skipped_count: number;
+    /**
      * Sample
      */
     sample: Array<PreviewRow>;
+    /**
+     * Mapping Notes
+     */
+    mapping_notes?: Array<'dates_ambiguous' | 'signs_one_way' | 'currency_assumed'>;
 };
 
 /**
@@ -295,6 +412,25 @@ export type ImportRecord = {
      */
     last_date: string | null;
 };
+
+/**
+ * LayoutColumn
+ */
+export type LayoutColumn = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Examples
+     */
+    examples: Array<string>;
+};
+
+/**
+ * MessageCode
+ */
+export type MessageCode = 'session_missing' | 'host_refused' | 'origin_refused' | 'request_invalid' | 'request_failed' | 'upload_unreadable' | 'file_empty' | 'header_missing' | 'no_booked_transactions' | 'only_pending_transactions' | 'amount_unreadable' | 'date_unreadable' | 'currency_unknown' | 'mapping_incomplete' | 'mapping_stale' | 'xml_doctype_refused' | 'xml_not_camt053' | 'xml_damaged' | 'import_not_found' | 'account_not_found' | 'bookings_not_found' | 'bookings_partly_missing' | 'category_not_found' | 'rule_not_found' | 'recurring_not_found' | 'category_name_taken' | 'tag_empty' | 'regex_invalid' | 'regex_too_slow' | 'split_sum_mismatch' | 'folder_fixed_by_environment' | 'data_folder_unavailable' | 'folder_not_absolute' | 'folder_in_program' | 'folder_unchanged' | 'folder_not_writable' | 'folder_has_database' | 'folder_has_no_database' | 'database_not_dashboard' | 'database_move_failed' | 'database_open_failed';
 
 /**
  * PreviewAccount
@@ -381,6 +517,10 @@ export type RecurringSeries = {
      */
     direction: 'in' | 'out';
     /**
+     * Currency
+     */
+    currency: string;
+    /**
      * Count
      */
     count: number;
@@ -446,6 +586,10 @@ export type RecurringStatusInput = {
      * Status
      */
     status: 'auto' | 'confirmed' | 'ignored';
+    /**
+     * Account
+     */
+    account?: string;
 };
 
 /**
@@ -536,6 +680,87 @@ export type RuleTestResult = {
      * Sample
      */
     sample: Array<string>;
+};
+
+/**
+ * SkippedLine
+ */
+export type SkippedLine = {
+    /**
+     * Line
+     */
+    line: number;
+    code: MessageCode;
+    /**
+     * Params
+     */
+    params: {
+        [key: string]: string | number | number;
+    };
+};
+
+/**
+ * SpendingTarget
+ *
+ * The owner's spending target for one category in one calendar month, for all accounts together.
+ * Keyed by the category's id, so a rename keeps it. No row is no target; 0 is a target of nothing.
+ */
+export type SpendingTarget = {
+    /**
+     * Category Id
+     */
+    category_id: number;
+    /**
+     * Month
+     */
+    month: string;
+    /**
+     * Amount Cents
+     */
+    amount_cents: number;
+};
+
+/**
+ * SplitInput
+ *
+ * The parts that replace a booking's split; they must add up exactly to its amount. One part is no
+ * split: DELETE the split to count the booking under one category again.
+ */
+export type SplitInput = {
+    /**
+     * Parts
+     */
+    parts: Array<SplitPartInput>;
+};
+
+/**
+ * SplitPart
+ *
+ * One category's share of a split booking, in signed cents of the booking's own currency.
+ */
+export type SplitPart = {
+    /**
+     * Category Id
+     */
+    category_id: number | null;
+    /**
+     * Amount Cents
+     */
+    amount_cents: number;
+};
+
+/**
+ * SplitPartInput
+ */
+export type SplitPartInput = {
+    /**
+     * Category Id
+     */
+    category_id: number;
+    /**
+     * Amount Cents
+     */
+    amount_cents: number;
 };
 
 /**
@@ -654,6 +879,10 @@ export type Transaction = {
      * Tags
      */
     tags: Array<string>;
+    /**
+     * Splits
+     */
+    splits?: Array<SplitPart>;
 };
 
 /**
@@ -694,34 +923,10 @@ export type UpdateResult = {
      * Updated
      */
     updated: number;
-};
-
-/**
- * ValidationError
- */
-export type ValidationError = {
     /**
-     * Location
+     * Skipped
      */
-    loc: Array<string | number>;
-    /**
-     * Message
-     */
-    msg: string;
-    /**
-     * Error Type
-     */
-    type: string;
-    /**
-     * Input
-     */
-    input?: unknown;
-    /**
-     * Context
-     */
-    ctx?: {
-        [key: string]: unknown;
-    };
+    skipped?: number;
 };
 
 export type GetInfoData = {
@@ -730,6 +935,35 @@ export type GetInfoData = {
     query?: never;
     url: '/api/info';
 };
+
+export type GetInfoErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type GetInfoError = GetInfoErrors[keyof GetInfoErrors];
 
 export type GetInfoResponses = {
     /**
@@ -749,9 +983,29 @@ export type ChangeDataFolderData = {
 
 export type ChangeDataFolderErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type ChangeDataFolderError = ChangeDataFolderErrors[keyof ChangeDataFolderErrors];
@@ -774,9 +1028,29 @@ export type PreviewImportData = {
 
 export type PreviewImportErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type PreviewImportError = PreviewImportErrors[keyof PreviewImportErrors];
@@ -796,6 +1070,35 @@ export type ListImportsData = {
     query?: never;
     url: '/api/imports';
 };
+
+export type ListImportsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListImportsError = ListImportsErrors[keyof ListImportsErrors];
 
 export type ListImportsResponses = {
     /**
@@ -817,9 +1120,29 @@ export type CreateImportData = {
 
 export type CreateImportErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type CreateImportError = CreateImportErrors[keyof CreateImportErrors];
@@ -833,12 +1156,86 @@ export type CreateImportResponses = {
 
 export type CreateImportResponse = CreateImportResponses[keyof CreateImportResponses];
 
+export type ReadImportLayoutData = {
+    body: CsvUpload;
+    path?: never;
+    query?: never;
+    url: '/api/imports/layout';
+};
+
+export type ReadImportLayoutErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ReadImportLayoutError = ReadImportLayoutErrors[keyof ReadImportLayoutErrors];
+
+export type ReadImportLayoutResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImportLayout;
+};
+
+export type ReadImportLayoutResponse = ReadImportLayoutResponses[keyof ReadImportLayoutResponses];
+
 export type ListAccountsData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/accounts';
 };
+
+export type ListAccountsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListAccountsError = ListAccountsErrors[keyof ListAccountsErrors];
 
 export type ListAccountsResponses = {
     /**
@@ -860,9 +1257,29 @@ export type UpdateAccountData = {
 
 export type UpdateAccountErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type UpdateAccountError = UpdateAccountErrors[keyof UpdateAccountErrors];
@@ -890,9 +1307,29 @@ export type DeleteImportData = {
 
 export type DeleteImportErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type DeleteImportError = DeleteImportErrors[keyof DeleteImportErrors];
@@ -912,6 +1349,35 @@ export type ListTransactionsData = {
     query?: never;
     url: '/api/transactions';
 };
+
+export type ListTransactionsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListTransactionsError = ListTransactionsErrors[keyof ListTransactionsErrors];
 
 export type ListTransactionsResponses = {
     /**
@@ -933,9 +1399,29 @@ export type UpdateTransactionsData = {
 
 export type UpdateTransactionsErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type UpdateTransactionsError = UpdateTransactionsErrors[keyof UpdateTransactionsErrors];
@@ -949,6 +1435,106 @@ export type UpdateTransactionsResponses = {
 
 export type UpdateTransactionsResponse = UpdateTransactionsResponses[keyof UpdateTransactionsResponses];
 
+export type RemoveTransactionSplitData = {
+    body?: never;
+    path: {
+        /**
+         * Transaction Id
+         */
+        transaction_id: number;
+    };
+    query?: never;
+    url: '/api/transactions/{transaction_id}/split';
+};
+
+export type RemoveTransactionSplitErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type RemoveTransactionSplitError = RemoveTransactionSplitErrors[keyof RemoveTransactionSplitErrors];
+
+export type RemoveTransactionSplitResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RemoveTransactionSplitResponse = RemoveTransactionSplitResponses[keyof RemoveTransactionSplitResponses];
+
+export type SplitTransactionData = {
+    body: SplitInput;
+    path: {
+        /**
+         * Transaction Id
+         */
+        transaction_id: number;
+    };
+    query?: never;
+    url: '/api/transactions/{transaction_id}/split';
+};
+
+export type SplitTransactionErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type SplitTransactionError = SplitTransactionErrors[keyof SplitTransactionErrors];
+
+export type SplitTransactionResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type SplitTransactionResponse = SplitTransactionResponses[keyof SplitTransactionResponses];
+
 export type ExportTransactionsData = {
     body?: never;
     path?: never;
@@ -956,7 +1542,79 @@ export type ExportTransactionsData = {
     url: '/api/export';
 };
 
+export type ExportTransactionsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ExportTransactionsError = ExportTransactionsErrors[keyof ExportTransactionsErrors];
+
 export type ExportTransactionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
+export type ExportTransactionSelectionData = {
+    body: ExportSelection;
+    path?: never;
+    query?: never;
+    url: '/api/export';
+};
+
+export type ExportTransactionSelectionErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ExportTransactionSelectionError = ExportTransactionSelectionErrors[keyof ExportTransactionSelectionErrors];
+
+export type ExportTransactionSelectionResponses = {
     /**
      * Successful Response
      */
@@ -969,6 +1627,35 @@ export type ListCategoriesData = {
     query?: never;
     url: '/api/categories';
 };
+
+export type ListCategoriesErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListCategoriesError = ListCategoriesErrors[keyof ListCategoriesErrors];
 
 export type ListCategoriesResponses = {
     /**
@@ -990,9 +1677,29 @@ export type CreateCategoryData = {
 
 export type CreateCategoryErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type CreateCategoryError = CreateCategoryErrors[keyof CreateCategoryErrors];
@@ -1020,9 +1727,29 @@ export type DeleteCategoryData = {
 
 export type DeleteCategoryErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type DeleteCategoryError = DeleteCategoryErrors[keyof DeleteCategoryErrors];
@@ -1050,9 +1777,29 @@ export type UpdateCategoryData = {
 
 export type UpdateCategoryErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type UpdateCategoryError = UpdateCategoryErrors[keyof UpdateCategoryErrors];
@@ -1066,12 +1813,187 @@ export type UpdateCategoryResponses = {
 
 export type UpdateCategoryResponse = UpdateCategoryResponses[keyof UpdateCategoryResponses];
 
+export type ListSpendingTargetsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/targets';
+};
+
+export type ListSpendingTargetsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListSpendingTargetsError = ListSpendingTargetsErrors[keyof ListSpendingTargetsErrors];
+
+export type ListSpendingTargetsResponses = {
+    /**
+     * Response Listspendingtargets
+     *
+     * Successful Response
+     */
+    200: Array<SpendingTarget>;
+};
+
+export type ListSpendingTargetsResponse = ListSpendingTargetsResponses[keyof ListSpendingTargetsResponses];
+
+export type SetSpendingTargetData = {
+    body: SpendingTarget;
+    path?: never;
+    query?: never;
+    url: '/api/targets';
+};
+
+export type SetSpendingTargetErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type SetSpendingTargetError = SetSpendingTargetErrors[keyof SetSpendingTargetErrors];
+
+export type SetSpendingTargetResponses = {
+    /**
+     * Successful Response
+     */
+    200: SpendingTarget;
+};
+
+export type SetSpendingTargetResponse = SetSpendingTargetResponses[keyof SetSpendingTargetResponses];
+
+export type DeleteSpendingTargetData = {
+    body?: never;
+    path: {
+        /**
+         * Category Id
+         */
+        category_id: number;
+        /**
+         * Month
+         */
+        month: string;
+    };
+    query?: never;
+    url: '/api/targets/{category_id}/{month}';
+};
+
+export type DeleteSpendingTargetErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type DeleteSpendingTargetError = DeleteSpendingTargetErrors[keyof DeleteSpendingTargetErrors];
+
+export type DeleteSpendingTargetResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteSpendingTargetResponse = DeleteSpendingTargetResponses[keyof DeleteSpendingTargetResponses];
+
 export type ListRulesData = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/rules';
 };
+
+export type ListRulesErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListRulesError = ListRulesErrors[keyof ListRulesErrors];
 
 export type ListRulesResponses = {
     /**
@@ -1093,9 +2015,29 @@ export type CreateRuleData = {
 
 export type CreateRuleErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type CreateRuleError = CreateRuleErrors[keyof CreateRuleErrors];
@@ -1123,9 +2065,29 @@ export type DeleteRuleData = {
 
 export type DeleteRuleErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type DeleteRuleError = DeleteRuleErrors[keyof DeleteRuleErrors];
@@ -1153,9 +2115,29 @@ export type UpdateRuleData = {
 
 export type UpdateRuleErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type UpdateRuleError = UpdateRuleErrors[keyof UpdateRuleErrors];
@@ -1178,9 +2160,29 @@ export type TestRuleData = {
 
 export type TestRuleErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type TestRuleError = TestRuleErrors[keyof TestRuleErrors];
@@ -1200,6 +2202,35 @@ export type ListTagsData = {
     query?: never;
     url: '/api/tags';
 };
+
+export type ListTagsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListTagsError = ListTagsErrors[keyof ListTagsErrors];
 
 export type ListTagsResponses = {
     /**
@@ -1221,9 +2252,29 @@ export type RenameTagData = {
 
 export type RenameTagErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type RenameTagError = RenameTagErrors[keyof RenameTagErrors];
@@ -1251,9 +2302,29 @@ export type DeleteTagData = {
 
 export type DeleteTagErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type DeleteTagError = DeleteTagErrors[keyof DeleteTagErrors];
@@ -1270,9 +2341,43 @@ export type DeleteTagResponse = DeleteTagResponses[keyof DeleteTagResponses];
 export type ListRecurringData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Account
+         */
+        account?: string | null;
+    };
     url: '/api/recurring';
 };
+
+export type ListRecurringErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ListRecurringError = ListRecurringErrors[keyof ListRecurringErrors];
 
 export type ListRecurringResponses = {
     /**
@@ -1294,9 +2399,29 @@ export type SetRecurringStatusData = {
 
 export type SetRecurringStatusErrors = {
     /**
-     * Validation Error
+     * Bad Request
      */
-    422: HttpValidationError;
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
 };
 
 export type SetRecurringStatusError = SetRecurringStatusErrors[keyof SetRecurringStatusErrors];
@@ -1316,6 +2441,35 @@ export type ResetDataData = {
     query?: never;
     url: '/api/data';
 };
+
+export type ResetDataErrors = {
+    /**
+     * Bad Request
+     */
+    400: ApiError;
+    /**
+     * Unauthorized
+     */
+    401: ApiError;
+    /**
+     * Forbidden
+     */
+    403: ApiError;
+    /**
+     * Not Found
+     */
+    404: ApiError;
+    /**
+     * Conflict
+     */
+    409: ApiError;
+    /**
+     * Unprocessable Content
+     */
+    422: ApiError;
+};
+
+export type ResetDataError = ResetDataErrors[keyof ResetDataErrors];
 
 export type ResetDataResponses = {
     /**

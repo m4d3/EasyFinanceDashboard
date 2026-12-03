@@ -41,6 +41,11 @@ class Profile:
     skip_values: frozenset[str] = frozenset()
     code_column: str = ""            # this row's id, and the column naming a related row's id:
     related_column: str = ""         # a row without a counterparty takes the related row's one
+    card_column: str = ""            # each row's masked card number: one statement may list several cards
+    merged_before: bool = False      # earlier versions read no own-account column here and stored every
+                                     # account under the table's key; Store.match moves those bookings
+    account_key: str = ""            # the key of a table that names no IBAN, instead of "account:<key>"
+                                     # (csv_mapping: one account per assigned layout)
 
 
 def sig(*names: str) -> frozenset[str]:
@@ -153,16 +158,17 @@ PROFILES: tuple[Profile, ...] = (
             columns=cols(counterparty=("counterpartyname",), counterparty_iban=("counterpartyiban",),
                          purpose=("paymentreference", "description"), booking_text=("type",)),
             fee_column="fee", text_counterparty=True),
-    # C24 (HAB): "Zahlungsempfänger" is the counterparty in both directions.
+    # C24 (HAB): "Zahlungsempfänger" is the counterparty in both directions. One export holds the main
+    # account and its pockets: "Kontonummer" and "Kontoname" are the own account's, "IBAN" the payee's.
     Profile("c24", "C24", sig("transaktionstyp", "buchungsdatum", "karteneinsatz", "betrag", "zahlungsempfaenger"),
-            columns=cols(counterparty=("zahlungsempfaenger",))),
+            columns=cols(counterparty=("zahlungsempfaenger",), account_iban=("kontonummer",)), merged_before=True),
     # American Express Germany (HB reconstruction): charges positive, payments negative.
     Profile("amex", "American Express", sig("datum", "beschreibung", "karteninhaber", "konto", "betrag"),
             kind="credit_card", invert=True, text_counterparty=True),
     # Barclaycard Germany exports Excel only; a sheet saved as CSV has this header (FF, GHC).
     Profile("barclaycard", "Barclaycard", sig("referenznummer", "buchungsdatum", "betrag", "beschreibung",
                                                "kartennummer", "originalbetrag"),
-            kind="credit_card", columns=cols(booking_text=("typ",)), text_counterparty=True),
+            kind="credit_card", columns=cols(booking_text=("typ",)), text_counterparty=True, card_column="kartennummer"),
     # PayPal activity export, German (HB, BCP): Netto is what moves; only completed rows count;
     # "Memo" rows change no balance; currency conversions take the merchant from the related row.
     Profile("paypal", "PayPal", sig("datum", "uhrzeit", "zeitzone", "name", "typ", "status", "brutto", "netto"),

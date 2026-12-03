@@ -37,6 +37,20 @@ INTERNAL_TRANSFER_ROLE = "internal_transfer"
 CARD_SETTLEMENT_ROLE = "card_settlement"
 ROLES = {"Internal transfer": INTERNAL_TRANSFER_ROLE, CARD_SETTLEMENT_CATEGORY[0]: CARD_SETTLEMENT_ROLE}
 
+# Stable keys the UI translates the starter names and groups by (categories.seed_key / group_key).
+# Written out, never derived from the English text: a key outlives any rewording of its name.
+CATEGORY_KEYS = {
+    "Salary": "salary", "Other income": "other_income", "Rent & housing": "rent_housing",
+    "Utilities": "utilities", "Insurance": "insurance", "Phone & internet": "phone_internet",
+    "Subscriptions": "subscriptions", "Groceries": "groceries", "Drugstore & health": "drugstore_health",
+    "Transport": "transport", "Dining out": "dining_out", "Shopping": "shopping",
+    "Leisure & travel": "leisure_travel", "Cash withdrawal": "cash_withdrawal", "Fees & taxes": "fees_taxes",
+    "Savings & investments": "savings_investments", "Internal transfer": "internal_transfer",
+    "Card settlement": "card_settlement",
+}
+GROUP_KEYS = {"Income": "income", "Fixed costs": "fixed_costs", "Daily life": "daily_life",
+              "Lifestyle": "lifestyle", "Other": "other", "Transfers": "transfers"}
+
 # (category, field, pattern, direction); patterns are case-insensitive substrings.
 RULES = [
     ("Salary", "any", "gehalt", "in"),

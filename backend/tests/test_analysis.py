@@ -10,7 +10,7 @@ from backend.tests.sample_export import export
 def bookings():
     rows = parse_csv(export()).rows
     return [SimpleNamespace(id=index, category_id=None, **{key: getattr(row, key) for key in (
-        "booking_date", "amount_cents", "counterparty", "counterparty_iban", "creditor_id", "mandate_ref",
+        "booking_date", "amount_cents", "currency", "counterparty", "counterparty_iban", "creditor_id", "mandate_ref",
         "purpose", "booking_text")}) for index, row in enumerate(rows)]
 
 

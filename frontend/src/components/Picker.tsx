@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Check, Plus } from "lucide-react"
+import { useT } from "@/i18n"
 
 export interface PickerOption { value: string; label: string; color?: string; group?: string; hint?: string }
 
@@ -17,7 +18,9 @@ interface Props {
 }
 
 /** A searchable dropdown list, keyboard driven: type to filter, arrows to move, Enter to pick. */
-export function Picker({ options, selected, onSelect, trigger, multiple, placeholder = "Search…", onCreate }: Props) {
+export function Picker({ options, selected, onSelect, trigger, multiple, placeholder, onCreate }: Props) {
+  const t = useT()
+  const searchLabel = placeholder ?? t("components.picker.search")
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
   const [text, setText] = useState("")
   const [active, setActive] = useState(0)
@@ -82,7 +85,7 @@ export function Picker({ options, selected, onSelect, trigger, multiple, placeho
         click or Enter in the list never also activates the table row that holds the trigger. */}
     {anchor && createPortal(<div ref={panel} className="popover" style={position}
       onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-      <input className="input" autoFocus value={text} placeholder={placeholder} aria-label={placeholder}
+      <input className="input" autoFocus value={text} placeholder={searchLabel} aria-label={searchLabel}
         onChange={event => { setText(event.target.value); setActive(0) }}
         onKeyDown={event => {
           if (event.key === "Escape") close()
@@ -107,8 +110,8 @@ export function Picker({ options, selected, onSelect, trigger, multiple, placeho
           </div>
         })}
         {creatable && <button type="button" className="option" data-active={active === visible.length} onClick={() => choose(visible.length)}>
-          <Plus size={15}/><span>Create “{text.trim()}”</span></button>}
-        {!count && <div className="option faint">No matches</div>}
+          <Plus size={15}/><span>{t("components.picker.create", { text: text.trim() })}</span></button>}
+        {!count && <div className="option faint">{t("components.picker.none")}</div>}
       </div>
     </div>, document.body)}
   </>

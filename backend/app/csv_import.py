@@ -17,6 +17,7 @@ import io
 import re
 
 from .bank_profiles import GENERIC, KIND_LABELS, PROFILES, Profile
+from .messages import MessageCode, Params, Unprocessable, render_line
 
 # Normalised header -> field. Normalisation lowercases, folds umlauts and drops everything that
 # is not a letter or digit ("Betrag (€)" -> "betrag"). Alias order is priority order.
@@ -76,7 +77,7 @@ CARD_NOISE = re.compile(r"^(?:VISA(?: Debit)?|MASTERCARD|DEBITK\.?\s*\d*|Kartenz
                         r"SumUp\s*\*|SQ\s*\*|IZ\s*\*|PAYPAL\s*\*|To|From|Payment from)\s+", re.IGNORECASE)
 
 
-class CsvFormatError(ValueError):
+class CsvFormatError(Unprocessable, ValueError):
     """The file is not a bank export this parser understands; the message says what to do."""
 
 
@@ -103,11 +104,21 @@ class ParsedRow:
 @dataclass(frozen=True)
 class AccountInfo:
     """`key` is what bookings store as account_iban: the IBAN, or `card:<bank>:<last four>` and
-    `wallet:<bank>` for exports that carry no IBAN."""
+    `wallet:<bank>` for exports that carry no IBAN. `earlier_key` is the key an earlier parser
+    stored this account's bookings under when it differs (earlier_fingerprints)."""
     key: str
     name: str
     kind: str
     bank: str
+    earlier_key: str = ""
+
+
+@dataclass(frozen=True)
+class SkippedLine:
+    """Why one line was left out, as the machine-readable half of its English example text."""
+    line: int
+    code: MessageCode
+    params: Params
 
 
 @dataclass
@@ -115,10 +126,21 @@ class ParseResult:
     format: str
     rows: list[ParsedRow]
     skipped: list[str] = field(default_factory=list)
+    # The same lines as `skipped`, one entry each in the same order.
+    skipped_details: list[SkippedLine] = field(default_factory=list)
     pending: int = 0
     accounts: list[AccountInfo] = field(default_factory=list)
     invertible: bool = False
     inverted: bool = False
+    # Only for a layout read through the owner's column assignment (csv_mapping): what the owner
+    # should check (csv_mapping.NOTES), and the header layout the assignment is saved under.
+    notes: list[str] = field(default_factory=list)
+    layout: str = ""
+
+    def skip(self, line: int, code: MessageCode, params: Params) -> None:
+        """Record a rejected line; the English text is rendered from the code, so the two cannot differ."""
+        self.skipped.append(render_line(line, code, params))
+        self.skipped_details.append(SkippedLine(line, code, params))
 
 
 def normalise_header(name: str) -> str:
@@ -156,33 +178,53 @@ def parse_amount(text: str) -> int | None:
     try:
         return int((Decimal(canonical) * 100).quantize(Decimal(1)))
     except InvalidOperation:
-        raise CsvFormatError(f"Cannot read the amount '{text}'. Expected a number such as -12,34.") from None
+        raise CsvFormatError(MessageCode.AMOUNT_UNREADABLE, text=text) from None
 
 
 DATE_PATTERNS = ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d %H:%M:%S",
                  "%Y-%m-%d %H:%M", "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%Y-%m-%dT%H:%M:%S")
+# The same dates written month first ("01/31/2025"), which only an owner's column assignment asks for;
+# a pattern that starts with the year stays as it is.
+MONTH_FIRST_PATTERNS = tuple(pattern if pattern.startswith("%Y") else
+                             pattern.replace("%d", "\0").replace("%m", "%d").replace("\0", "%m")
+                             for pattern in DATE_PATTERNS)
 
 
 DATE_TOKEN = re.compile(r"\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}")
 
 
-def parse_date(text: str) -> str:
+def parse_date(text: str, month_first: bool = False) -> str:
     value = text.strip()
     token = DATE_TOKEN.search(value)
     if token and token.group(0) != value:
         value = token.group(0)
-    for pattern in DATE_PATTERNS:
+    for pattern in MONTH_FIRST_PATTERNS if month_first else DATE_PATTERNS:
         try:
             return datetime.strptime(value, pattern).date().isoformat()
         except ValueError:
             continue
-    raise CsvFormatError(f"Cannot read the date '{text}'. Expected a date such as 31.12.2025.")
+    raise CsvFormatError(MessageCode.DATE_UNREADABLE, text=text)
 
 
-def sniff_delimiter(lines: list[str]) -> str:
-    sample = "\n".join(lines[:60])
-    counts = {delimiter: sample.count(delimiter) for delimiter in (";", ",", "\t")}
-    return max(counts, key=counts.get)
+def delimiters(text: str) -> list[str]:
+    """The delimiters a bank export may use, the most frequent in the file's first lines first."""
+    sample = "\n".join(text.splitlines()[:60])
+    return sorted((";", ",", "\t"), key=lambda delimiter: -sample.count(delimiter))
+
+
+def split_rows(text: str) -> tuple[list[list[str]], list[int]]:
+    """The file's rows split at the delimiter that yields a transaction header, and the header row indexes.
+
+    Counting characters alone fails on a semicolon file whose decimal commas and quoted payees
+    outnumber its semicolons, so candidates are tried most frequent first and the first whose
+    parsed fields contain a header wins. With no header at all the most frequent one's rows return."""
+    candidates = delimiters(text)
+    for delimiter in candidates:
+        rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+        headers = [index for index, row in enumerate(rows) if is_header(row)]
+        if headers:
+            return rows, headers
+    return list(csv.reader(io.StringIO(text), delimiter=candidates[0])), []
 
 
 def columns_of(normalised: list[str], profile: Profile = GENERIC) -> dict[str, int]:
@@ -278,15 +320,66 @@ def payee_from_text(text: str) -> str:
     return cleaned.strip(" ,.-")[:80]
 
 
+# Every booking was taken to be in this currency until the identity learnt currencies, so a booking
+# in it keeps the hash it was stored under; only one in another currency gets a hash of its own.
+STORED_CURRENCY = "EUR"
+
+
 def fingerprint(row: ParsedRow, occurrence: int) -> str:
     """Stable identity across overlapping exports. The occurrence index keeps two genuinely
-    identical bookings on one day apart instead of merging them.
+    identical bookings on one day apart instead of merging them; the currency keeps a USD 12 apart
+    from a EUR 12 that is otherwise the same.
 
     Trap: changing any input here, or how the parser fills one, makes every re-imported booking
-    look new and duplicates it. backend/tests/test_bank_profiles.py pins the sample export's hashes."""
-    key = "|".join([row.account_iban, row.booking_date, str(row.amount_cents), row.counterparty.lower(),
-                    row.counterparty_iban, row.purpose.lower(), str(row.balance_cents), str(occurrence)])
+    look new and duplicates it. backend/tests/test_bank_profiles.py pins the sample export's hashes;
+    Store._migrate_currency_identity moves bookings stored under legacy_fingerprint."""
+    return identity(row, occurrence, row.currency != STORED_CURRENCY)
+
+
+def identified(row: ParsedRow, seen: dict[str, int]) -> ParsedRow:
+    """`row` with its fingerprint. `seen` counts, per booking, how often the file held it before, and
+    is shared by every table of one file (camt.py reads statements through this too)."""
+    base = fingerprint(row, 0)
+    occurrence = seen.get(base, 0)
+    seen[base] = occurrence + 1
+    return replace(row, fingerprint=fingerprint(row, occurrence))
+
+
+def legacy_fingerprint(row: ParsedRow, occurrence: int) -> str:
+    """The identity every version up to b0c2c26 stored: blind to the currency, so a EUR booking and
+    an otherwise identical USD one counted as occurrences of one booking, and across two files the
+    second was dropped as a duplicate."""
+    return identity(row, occurrence, False)
+
+
+def identity(row: ParsedRow, occurrence: int, with_currency: bool) -> str:
+    parts = [row.account_iban, row.booking_date, str(row.amount_cents), row.counterparty.lower(),
+             row.counterparty_iban, row.purpose.lower(), str(row.balance_cents)]
+    key = "|".join([*parts, *([row.currency] if with_currency else []), str(occurrence)])
     return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def earlier_fingerprints(rows: list[ParsedRow], accounts: list[AccountInfo]) -> list[str | None]:
+    """Per row, the fingerprint it was stored under while its account had its `earlier_key`, with
+    the occurrences counted as that parser counted them (one key for two cards numbered their
+    identical purchases together); None where the key never changed. Store.match finds such a
+    booking by it, once, and moves it to the row's identity.
+
+    The account whose key IS another's earlier key gets one too, though its key stayed: it shared
+    that count, so its second identical purchase may have been stored as the third."""
+    earlier = {account.key: account.earlier_key for account in accounts if account.earlier_key}
+    if not earlier:
+        return [None] * len(rows)
+    shared = {*earlier, *earlier.values()}
+    seen: dict[str, int] = {}
+    found: list[str | None] = []
+    for row in rows:
+        stored_as = replace(row, account_iban=earlier.get(row.account_iban, row.account_iban))
+        base = fingerprint(stored_as, 0)
+        occurrence = seen.get(base, 0)
+        seen[base] = occurrence + 1
+        found.append(fingerprint(stored_as, occurrence) if row.account_iban in shared else None)
+    return found
 
 
 SECTION_LABEL = re.compile(r"^Ums(?:ä|ae)tze\s+(.+)$", re.IGNORECASE)
@@ -309,23 +402,37 @@ def preamble_kind(preamble: list[list[str]], kind: str) -> tuple[str, str]:
 
 
 def account_for(profile: Profile, mapping: dict[str, int], preamble: list[list[str]], file_name: str,
-                row: list[str]) -> AccountInfo:
-    """The account `row` was booked on: its own IBAN column when the layout has one, else what
-    the preamble or the file name says about the whole table."""
+                row: list[str], card: str = "") -> AccountInfo:
+    """The account `row` was booked on: its own IBAN column, or its own card number (`card`, from
+    the profile's card_column), when the layout has one; else what the preamble or the file name
+    says about the whole table."""
     kind, label = preamble_kind(preamble, profile.kind)
     title = f"{profile.bank} {label or KIND_LABELS[kind]}"
     iban = cell(row, mapping, "account_iban").replace(" ", "")
     if iban:
         name = cell(row, mapping, "account_name")
-        return AccountInfo(iban, name or f"{title} ••{iban[-4:]}", kind, profile.bank)
+        earlier = ""
+        if profile.merged_before:
+            # The key this row got while its own-account column went unread.
+            unread = {field_name: index for field_name, index in mapping.items() if field_name != "account_iban"}
+            earlier = account_for(replace(profile, merged_before=False), unread, preamble, file_name, row, card).key
+        return AccountInfo(iban, name or f"{title} ••{iban[-4:]}", kind, profile.bank, earlier)
+    # An assigned layout (profile.account_key) is an account of its own. Its bookings were stored under the
+    # key the profile alone gives, "card:generic" or "account:generic:<section>", until each layout got one.
     if kind in ("credit_card", "wallet"):
-        last4 = preamble_card([*preamble, row], file_name)
+        last4 = preamble_card([[card]], "") or preamble_card([*preamble, row], file_name)
         suffix = f":{last4}" if last4 else ""
-        key = f"{'card' if kind == 'credit_card' else 'wallet'}:{profile.key}{suffix}"
+        prefix = "card" if kind == "credit_card" else "wallet"
+        key = f"{prefix}:{profile.key}{suffix}"
+        if profile.account_key:
+            return AccountInfo(f"{prefix}:{profile.account_key}{suffix}",
+                               f"{title} ••{last4 or profile.account_key[-4:]}", kind, profile.bank, key)
         return AccountInfo(key, f"{title}{f' ••{last4}' if last4 else ''}", kind, profile.bank)
     iban = preamble_iban(preamble, file_name)
     slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
     key = iban or f"account:{profile.key}{f':{slug}' if slug else ''}"
+    if not iban and profile.account_key:
+        return AccountInfo(profile.account_key, f"{title} ••{profile.account_key[-4:]}", kind, profile.bank, key)
     return AccountInfo(key, f"{title}{f' ••{iban[-4:]}' if iban else ''}", kind, profile.bank)
 
 
@@ -340,11 +447,41 @@ def sepa_purpose(text: str) -> tuple[str, str, str]:
     return parts.get("SVWZ", pieces[0].strip() or text), parts.get("CRED", ""), parts.get("MREF", "")
 
 
-def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: list[list[str]], file_name: str,
-                  invert: bool | None, result: ParseResult, seen: dict[str, int]):
-    header = rows[header_index]
+# Symbols and words (as uppercased) that name one currency. "$" and "¥" are left out: each is
+# several currencies. Some exports write the word: "Euro" was imported before cells were checked.
+CURRENCY_NAMES = {"€": "EUR", "£": "GBP", "EURO": "EUR"}
+CURRENCY_CODE = re.compile(r"[A-Z]{3}")
+
+
+def normalise_currency(text: str) -> str:
+    """The ISO 4217 code for a currency cell; an empty cell means EUR, an unreadable one gives ''."""
+    value = text.strip().upper()
+    if not value:
+        return "EUR"
+    value = CURRENCY_NAMES.get(value, value)
+    return value if CURRENCY_CODE.fullmatch(value) else ""
+
+
+@dataclass(frozen=True)
+class Layout:
+    """How one table is read: the profile and field -> column index its header calls for, or for a
+    layout no profile names, what the owner's column assignment says (csv_mapping)."""
+    profile: Profile
+    columns: dict[str, int]
+    month_first: bool = False
+    currency: str = "EUR"  # the currency of a booking whose currency cell is empty or absent
+
+
+def recognised(header: list[str]) -> Layout:
     profile = detect(header)
-    mapping = map_columns(header, profile)
+    return Layout(profile, map_columns(header, profile))
+
+
+def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: list[list[str]], file_name: str,
+                  invert: bool | None, result: ParseResult, seen: dict[str, int], layout: Layout | None = None):
+    header = rows[header_index]
+    layout = layout or recognised(header)
+    profile, mapping = layout.profile, layout.columns
     normalised = [normalise_header(name) for name in header]
 
     def index_of(name: str) -> int | None:
@@ -372,11 +509,20 @@ def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: 
 
     def account_of(row: list[str]) -> AccountInfo:
         iban = cell(row, mapping, "account_iban").replace(" ", "")
-        if iban not in accounts:
-            accounts[iban] = account_for(profile, mapping, preamble, file_name, row)
-            if accounts[iban].key not in {item.key for item in result.accounts}:
-                result.accounts.append(accounts[iban])
-        return accounts[iban]
+        card = column(row, index_of(profile.card_column))
+        slot = f"{iban} {card}"  # a space never ends a cached IBAN, which has its spaces removed
+        if slot not in accounts:
+            account = account_for(profile, mapping, preamble, file_name, row, card)
+            # The cache used to hold one account per IBAN, so the table's first row named the account of
+            # every row without an IBAN; the IBAN's entry keeps the key it gave. That parser read no
+            # card column: the card came from the preamble, then the row's cells, then the file name.
+            first = accounts.setdefault(iban, account_for(profile, mapping, preamble, file_name, row))
+            if first.key != account.key:
+                account = replace(account, earlier_key=first.key)
+            accounts[slot] = account
+            if account.key not in {item.key for item in result.accounts}:
+                result.accounts.append(account)
+        return accounts[slot]
 
     def flips(row: list[str]) -> bool:
         # The owner's switch exists for card statements. A combined file (comdirect) puts its giro and
@@ -399,17 +545,21 @@ def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: 
             # second column, where "Alter Kontostand" puts the balance, so the label is checked too.
             continue
         try:
-            booking_date = parse_date(booking)
+            booking_date = parse_date(booking, layout.month_first)
             amount = row_amount(row, mapping, profile.flag_after_amount)
         except CsvFormatError as error:
-            result.skipped.append(f"Line {line_number}: {error}")
+            result.skip(line_number, error.code, error.params)
             continue
         if amount is not None and fee is not None:
             amount -= abs(parse_amount(column(row, fee)) or 0)  # Trade Republic books card fees here only
         if not amount:
             # No amount: DKB's monthly "Abschluss" balance line. Zero: card authorisation holds.
             continue
-        currency = cell(row, mapping, "currency") or "EUR"
+        written_currency = cell(row, mapping, "currency")
+        currency = normalise_currency(written_currency) if written_currency else layout.currency
+        if not currency:
+            result.skip(line_number, MessageCode.CURRENCY_UNKNOWN, {"currency": cell(row, mapping, "currency")})
+            continue
         if profile.only_currency and currency != profile.only_currency:
             continue  # PayPal: the matching EUR conversion row carries what the account paid
         if flips(row):
@@ -436,7 +586,7 @@ def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: 
         value_date = cell(row, mapping, "value_date")
         balance = cell(row, mapping, "balance")
         try:
-            value_iso = parse_date(value_date) if value_date else booking_date
+            value_iso = parse_date(value_date, layout.month_first) if value_date else booking_date
         except CsvFormatError:
             value_iso = booking_date
         account = account_of(row)
@@ -457,10 +607,7 @@ def parse_section(rows: list[list[str]], header_index: int, end: int, preamble: 
             creditor_id=creditor_id,
             mandate_ref=mandate_ref,
         )
-        base = fingerprint(entry, 0)
-        occurrence = seen.get(base, 0)
-        seen[base] = occurrence + 1
-        result.rows.append(replace(entry, fingerprint=fingerprint(entry, occurrence)))
+        result.rows.append(identified(entry, seen))
 
 
 def parse_csv(content: bytes, file_name: str = "", invert: bool | None = None) -> ParseResult:
@@ -468,15 +615,10 @@ def parse_csv(content: bytes, file_name: str = "", invert: bool | None = None) -
     text = decode(content)
     lines = text.splitlines()
     if not lines:
-        raise CsvFormatError("The file is empty. Choose a CSV export that contains transactions.")
-    delimiter = sniff_delimiter(lines)
-    rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
-    headers = [index for index, row in enumerate(rows) if is_header(row)]
+        raise CsvFormatError(MessageCode.FILE_EMPTY)
+    rows, headers = split_rows(text)
     if not headers:
-        raise CsvFormatError(
-            "No transaction header found. Export the account statement as CSV from online banking; "
-            "the file needs at least a booking date and an amount column."
-        )
+        raise CsvFormatError(MessageCode.HEADER_MISSING)
     names = [detect(rows[index]).bank for index in headers]
     result = ParseResult(format=" + ".join(dict.fromkeys(name for name in names)), rows=[])
     seen: dict[str, int] = {}

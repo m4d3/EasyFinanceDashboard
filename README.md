@@ -32,7 +32,7 @@ All screenshots show invented demo data.
 - **Credit cards and PayPal**: card bills are paired with the card's own bookings, so nothing is counted twice.
 - **Your data stays yours**: one SQLite file in a folder you choose; export everything as CSV at any time.
 
-The [user guide](docs/user-guide.md) describes every page and option.
+The [user guide](docs/user-guide.md) ([Deutsch](docs/user-guide.de.md)) describes every page and option.
 
 ## Privacy
 

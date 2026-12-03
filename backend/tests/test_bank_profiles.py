@@ -257,7 +257,7 @@ CASES = {
         "Lebensmittel,Supermarkt",
         'Überweisung,25.10.2026,,"1250,00 €",Nordlicht Software GmbH,DE75512108001245126199,,Gehalt,,123456789,Hauptkonto,'
         "Einkommen"),
-        encoding="utf-8-sig", format="C24", accounts=[("account:c24", "checking")],
+        encoding="utf-8-sig", format="C24", accounts=[("123456789", "checking")],
         rows=[("2026-10-26", -2380, "REWE"), ("2026-10-25", 125000, "Nordlicht")]),
     "amex": Case(lines(
         '"Datum","Beschreibung","Karteninhaber","Konto #","Betrag"',

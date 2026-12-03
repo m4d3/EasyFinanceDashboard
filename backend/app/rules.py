@@ -14,6 +14,8 @@ from typing import Iterable, Literal, Protocol
 # 40-character text, and only `regex` can stop a search part-way (its `timeout`).
 import regex
 
+from .messages import MessageCode, Unprocessable
+
 Field = Literal["any", "counterparty", "purpose", "counterparty_iban", "booking_text"]
 MatchType = Literal["contains", "equals", "starts_with", "regex"]
 Direction = Literal["any", "in", "out"]
@@ -107,22 +109,20 @@ def compile_matcher(rule: Rule, seconds: float | None = None):
     return lambda text: needle in text.lower()
 
 
-def regex_error(pattern: str) -> str | None:
+def regex_error(pattern: str) -> Unprocessable | None:
     try:
         regex.compile(pattern)
     except regex.error as error:
-        return f"The pattern is not a valid regular expression: {error}."
+        return Unprocessable(MessageCode.REGEX_INVALID, reason=str(error))
     return None
 
 
-def slow_regex_error(pattern: str, field: Field, items: Iterable[Matchable]) -> str | None:
+def slow_regex_error(pattern: str, field: Field, items: Iterable[Matchable]) -> Unprocessable | None:
     """Refuse a regex that cannot search `items` within RULE_BUDGET_S: a rule pass would skip it."""
     try:
         matches(Rule(id=0, pattern=pattern, field=field, match_type="regex"), items)
     except TooSlow:
-        return (f"This regular expression needs more than {RULE_BUDGET_S:g} s to check your bookings, "
-                "so it would hold up the app. Simplify it: avoid a repeat inside a repeat such as (a+)+ "
-                "or (a|aa)+, or use 'contains' or 'starts with' instead.")
+        return Unprocessable(MessageCode.REGEX_TOO_SLOW, seconds=RULE_BUDGET_S)
     return None
 
 

@@ -1,12 +1,19 @@
 /** Date-range presets. They are anchored to the newest booking, not to today, so an
  * export that ends in March still shows a full "last 12 months". */
-import { formatDate, toDate } from "./format"
+import { t } from "@/i18n"
+import { daysBetween, formatDate, toDate } from "./format"
 
-export const presets = [
-  ["month", "This month"], ["last-month", "Last month"], ["3m", "3 months"], ["6m", "6 months"],
-  ["12m", "12 months"], ["ytd", "This year"], ["last-year", "Last year"], ["all", "All time"],
-] as const
-export type PresetKey = (typeof presets)[number][0] | "custom"
+const PRESET_KEYS = ["month", "last-month", "3m", "6m", "12m", "ytd", "last-year", "all"] as const
+export type PresetKey = (typeof PRESET_KEYS)[number] | "custom"
+/**
+ * `[key, label]` pairs. The label is a getter on the pair, not a stored string: the list lives for
+ * the whole session, so each read must look the label up in the language current at that moment.
+ */
+export const presets: readonly (readonly [(typeof PRESET_KEYS)[number], string])[] = PRESET_KEYS.map(key => {
+  const pair = [key, ""] as [(typeof PRESET_KEYS)[number], string]
+  Object.defineProperty(pair, 1, { get: () => t(`lib.period.${key}`), enumerable: true })
+  return pair
+})
 export interface Period { key: PresetKey; from?: string; to?: string }
 export interface Range { from: string; to: string }
 
@@ -27,14 +34,23 @@ export function shiftMonths(isoDate: string, months: number) {
   return iso(target)
 }
 
-export function dayBefore(isoDate: string) {
+function shiftDays(isoDate: string, days: number) {
   const date = toDate(isoDate)
-  date.setUTCDate(date.getUTCDate() - 1)
+  date.setUTCDate(date.getUTCDate() + days)
   return iso(date)
 }
 
-/** The equally long stretch right before `range`, for "compared with before" figures. */
-export function previousRange(range: Range): Range {
+export const dayBefore = (isoDate: string) => shiftDays(isoDate, -1)
+
+/** The equally long stretch right before `range`, for "compared with before" figures. A preset
+ * shifts by whole months (so "March to date" meets "February to the same day"); a custom range is
+ * counted in days, since shifting its endpoints by the months it touches moves them too far. */
+export function previousRange(range: Range, period?: Period): Range {
+  if (period?.key === "custom") {
+    const days = daysBetween(range.from, range.to) + 1
+    const to = dayBefore(range.from)
+    return { from: shiftDays(to, 1 - days), to }
+  }
   const months = monthsBetween(range.from, range.to).length
   const end = shiftMonths(range.to, -months)
   const limit = dayBefore(range.from)

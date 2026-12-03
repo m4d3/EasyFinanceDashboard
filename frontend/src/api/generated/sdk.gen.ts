@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ChangeDataFolderData, ChangeDataFolderErrors, ChangeDataFolderResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, CreateImportData, CreateImportErrors, CreateImportResponses, CreateRuleData, CreateRuleErrors, CreateRuleResponses, DeleteCategoryData, DeleteCategoryErrors, DeleteCategoryResponses, DeleteImportData, DeleteImportErrors, DeleteImportResponses, DeleteRuleData, DeleteRuleErrors, DeleteRuleResponses, DeleteTagData, DeleteTagErrors, DeleteTagResponses, ExportTransactionsData, ExportTransactionsResponses, GetInfoData, GetInfoResponses, ListAccountsData, ListAccountsResponses, ListCategoriesData, ListCategoriesResponses, ListImportsData, ListImportsResponses, ListRecurringData, ListRecurringResponses, ListRulesData, ListRulesResponses, ListTagsData, ListTagsResponses, ListTransactionsData, ListTransactionsResponses, PreviewImportData, PreviewImportErrors, PreviewImportResponses, RenameTagData, RenameTagErrors, RenameTagResponses, ResetDataData, ResetDataResponses, SetRecurringStatusData, SetRecurringStatusErrors, SetRecurringStatusResponses, TestRuleData, TestRuleErrors, TestRuleResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateCategoryData, UpdateCategoryErrors, UpdateCategoryResponses, UpdateRuleData, UpdateRuleErrors, UpdateRuleResponses, UpdateTransactionsData, UpdateTransactionsErrors, UpdateTransactionsResponses } from './types.gen';
+import type { ChangeDataFolderData, ChangeDataFolderErrors, ChangeDataFolderResponses, CreateCategoryData, CreateCategoryErrors, CreateCategoryResponses, CreateImportData, CreateImportErrors, CreateImportResponses, CreateRuleData, CreateRuleErrors, CreateRuleResponses, DeleteCategoryData, DeleteCategoryErrors, DeleteCategoryResponses, DeleteImportData, DeleteImportErrors, DeleteImportResponses, DeleteRuleData, DeleteRuleErrors, DeleteRuleResponses, DeleteSpendingTargetData, DeleteSpendingTargetErrors, DeleteSpendingTargetResponses, DeleteTagData, DeleteTagErrors, DeleteTagResponses, ExportTransactionsData, ExportTransactionSelectionData, ExportTransactionSelectionErrors, ExportTransactionSelectionResponses, ExportTransactionsErrors, ExportTransactionsResponses, GetInfoData, GetInfoErrors, GetInfoResponses, ListAccountsData, ListAccountsErrors, ListAccountsResponses, ListCategoriesData, ListCategoriesErrors, ListCategoriesResponses, ListImportsData, ListImportsErrors, ListImportsResponses, ListRecurringData, ListRecurringErrors, ListRecurringResponses, ListRulesData, ListRulesErrors, ListRulesResponses, ListSpendingTargetsData, ListSpendingTargetsErrors, ListSpendingTargetsResponses, ListTagsData, ListTagsErrors, ListTagsResponses, ListTransactionsData, ListTransactionsErrors, ListTransactionsResponses, PreviewImportData, PreviewImportErrors, PreviewImportResponses, ReadImportLayoutData, ReadImportLayoutErrors, ReadImportLayoutResponses, RemoveTransactionSplitData, RemoveTransactionSplitErrors, RemoveTransactionSplitResponses, RenameTagData, RenameTagErrors, RenameTagResponses, ResetDataData, ResetDataErrors, ResetDataResponses, SetRecurringStatusData, SetRecurringStatusErrors, SetRecurringStatusResponses, SetSpendingTargetData, SetSpendingTargetErrors, SetSpendingTargetResponses, SplitTransactionData, SplitTransactionErrors, SplitTransactionResponses, TestRuleData, TestRuleErrors, TestRuleResponses, UpdateAccountData, UpdateAccountErrors, UpdateAccountResponses, UpdateCategoryData, UpdateCategoryErrors, UpdateCategoryResponses, UpdateRuleData, UpdateRuleErrors, UpdateRuleResponses, UpdateTransactionsData, UpdateTransactionsErrors, UpdateTransactionsResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -21,7 +21,7 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 /**
  * Info
  */
-export const getInfo = <ThrowOnError extends boolean = false>(options?: Options<GetInfoData, ThrowOnError>): RequestResult<GetInfoResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetInfoResponses, unknown, ThrowOnError>({ url: '/api/info', ...options });
+export const getInfo = <ThrowOnError extends boolean = false>(options?: Options<GetInfoData, ThrowOnError>): RequestResult<GetInfoResponses, GetInfoErrors, ThrowOnError> => (options?.client ?? client).get<GetInfoResponses, GetInfoErrors, ThrowOnError>({ url: '/api/info', ...options });
 
 /**
  * Change Data Folder
@@ -50,7 +50,7 @@ export const previewImport = <ThrowOnError extends boolean = false>(options: Opt
 /**
  * List Imports
  */
-export const listImports = <ThrowOnError extends boolean = false>(options?: Options<ListImportsData, ThrowOnError>): RequestResult<ListImportsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListImportsResponses, unknown, ThrowOnError>({ url: '/api/imports', ...options });
+export const listImports = <ThrowOnError extends boolean = false>(options?: Options<ListImportsData, ThrowOnError>): RequestResult<ListImportsResponses, ListImportsErrors, ThrowOnError> => (options?.client ?? client).get<ListImportsResponses, ListImportsErrors, ThrowOnError>({ url: '/api/imports', ...options });
 
 /**
  * Create Import
@@ -65,9 +65,23 @@ export const createImport = <ThrowOnError extends boolean = false>(options: Opti
 });
 
 /**
+ * Read Import Layout
+ *
+ * The columns of a CSV file the preview did not recognise, and the assignment saved for them.
+ */
+export const readImportLayout = <ThrowOnError extends boolean = false>(options: Options<ReadImportLayoutData, ThrowOnError>): RequestResult<ReadImportLayoutResponses, ReadImportLayoutErrors, ThrowOnError> => (options.client ?? client).post<ReadImportLayoutResponses, ReadImportLayoutErrors, ThrowOnError>({
+    url: '/api/imports/layout',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * List Accounts
  */
-export const listAccounts = <ThrowOnError extends boolean = false>(options?: Options<ListAccountsData, ThrowOnError>): RequestResult<ListAccountsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListAccountsResponses, unknown, ThrowOnError>({ url: '/api/accounts', ...options });
+export const listAccounts = <ThrowOnError extends boolean = false>(options?: Options<ListAccountsData, ThrowOnError>): RequestResult<ListAccountsResponses, ListAccountsErrors, ThrowOnError> => (options?.client ?? client).get<ListAccountsResponses, ListAccountsErrors, ThrowOnError>({ url: '/api/accounts', ...options });
 
 /**
  * Update Account
@@ -89,7 +103,7 @@ export const deleteImport = <ThrowOnError extends boolean = false>(options: Opti
 /**
  * List Transactions
  */
-export const listTransactions = <ThrowOnError extends boolean = false>(options?: Options<ListTransactionsData, ThrowOnError>): RequestResult<ListTransactionsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListTransactionsResponses, unknown, ThrowOnError>({ url: '/api/transactions', ...options });
+export const listTransactions = <ThrowOnError extends boolean = false>(options?: Options<ListTransactionsData, ThrowOnError>): RequestResult<ListTransactionsResponses, ListTransactionsErrors, ThrowOnError> => (options?.client ?? client).get<ListTransactionsResponses, ListTransactionsErrors, ThrowOnError>({ url: '/api/transactions', ...options });
 
 /**
  * Update Transactions
@@ -104,14 +118,48 @@ export const updateTransactions = <ThrowOnError extends boolean = false>(options
 });
 
 /**
+ * Remove Transaction Split
+ */
+export const removeTransactionSplit = <ThrowOnError extends boolean = false>(options: Options<RemoveTransactionSplitData, ThrowOnError>): RequestResult<RemoveTransactionSplitResponses, RemoveTransactionSplitErrors, ThrowOnError> => (options.client ?? client).delete<RemoveTransactionSplitResponses, RemoveTransactionSplitErrors, ThrowOnError>({ url: '/api/transactions/{transaction_id}/split', ...options });
+
+/**
+ * Split Transaction
+ */
+export const splitTransaction = <ThrowOnError extends boolean = false>(options: Options<SplitTransactionData, ThrowOnError>): RequestResult<SplitTransactionResponses, SplitTransactionErrors, ThrowOnError> => (options.client ?? client).put<SplitTransactionResponses, SplitTransactionErrors, ThrowOnError>({
+    url: '/api/transactions/{transaction_id}/split',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Export Transactions
  */
-export const exportTransactions = <ThrowOnError extends boolean = false>(options?: Options<ExportTransactionsData, ThrowOnError>): RequestResult<ExportTransactionsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ExportTransactionsResponses, unknown, ThrowOnError>({ url: '/api/export', ...options });
+export const exportTransactions = <ThrowOnError extends boolean = false>(options?: Options<ExportTransactionsData, ThrowOnError>): RequestResult<ExportTransactionsResponses, ExportTransactionsErrors, ThrowOnError> => (options?.client ?? client).get<ExportTransactionsResponses, ExportTransactionsErrors, ThrowOnError>({ url: '/api/export', ...options });
+
+/**
+ * Export Transaction Selection
+ *
+ * Exactly the bookings the Transactions page shows, in its order. The ids travel in the body, never
+ * in the address, and one that no longer exists refuses the whole export instead of dropping its row.
+ * The refusal says how many are gone when only some are, so the owner can tell a stale page from an
+ * emptied one.
+ */
+export const exportTransactionSelection = <ThrowOnError extends boolean = false>(options: Options<ExportTransactionSelectionData, ThrowOnError>): RequestResult<ExportTransactionSelectionResponses, ExportTransactionSelectionErrors, ThrowOnError> => (options.client ?? client).post<ExportTransactionSelectionResponses, ExportTransactionSelectionErrors, ThrowOnError>({
+    url: '/api/export',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * List Categories
  */
-export const listCategories = <ThrowOnError extends boolean = false>(options?: Options<ListCategoriesData, ThrowOnError>): RequestResult<ListCategoriesResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListCategoriesResponses, unknown, ThrowOnError>({ url: '/api/categories', ...options });
+export const listCategories = <ThrowOnError extends boolean = false>(options?: Options<ListCategoriesData, ThrowOnError>): RequestResult<ListCategoriesResponses, ListCategoriesErrors, ThrowOnError> => (options?.client ?? client).get<ListCategoriesResponses, ListCategoriesErrors, ThrowOnError>({ url: '/api/categories', ...options });
 
 /**
  * Create Category
@@ -143,9 +191,31 @@ export const updateCategory = <ThrowOnError extends boolean = false>(options: Op
 });
 
 /**
+ * List Targets
+ */
+export const listSpendingTargets = <ThrowOnError extends boolean = false>(options?: Options<ListSpendingTargetsData, ThrowOnError>): RequestResult<ListSpendingTargetsResponses, ListSpendingTargetsErrors, ThrowOnError> => (options?.client ?? client).get<ListSpendingTargetsResponses, ListSpendingTargetsErrors, ThrowOnError>({ url: '/api/targets', ...options });
+
+/**
+ * Set Target
+ */
+export const setSpendingTarget = <ThrowOnError extends boolean = false>(options: Options<SetSpendingTargetData, ThrowOnError>): RequestResult<SetSpendingTargetResponses, SetSpendingTargetErrors, ThrowOnError> => (options.client ?? client).put<SetSpendingTargetResponses, SetSpendingTargetErrors, ThrowOnError>({
+    url: '/api/targets',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Delete Target
+ */
+export const deleteSpendingTarget = <ThrowOnError extends boolean = false>(options: Options<DeleteSpendingTargetData, ThrowOnError>): RequestResult<DeleteSpendingTargetResponses, DeleteSpendingTargetErrors, ThrowOnError> => (options.client ?? client).delete<DeleteSpendingTargetResponses, DeleteSpendingTargetErrors, ThrowOnError>({ url: '/api/targets/{category_id}/{month}', ...options });
+
+/**
  * List Rules
  */
-export const listRules = <ThrowOnError extends boolean = false>(options?: Options<ListRulesData, ThrowOnError>): RequestResult<ListRulesResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListRulesResponses, unknown, ThrowOnError>({ url: '/api/rules', ...options });
+export const listRules = <ThrowOnError extends boolean = false>(options?: Options<ListRulesData, ThrowOnError>): RequestResult<ListRulesResponses, ListRulesErrors, ThrowOnError> => (options?.client ?? client).get<ListRulesResponses, ListRulesErrors, ThrowOnError>({ url: '/api/rules', ...options });
 
 /**
  * Create Rule
@@ -191,7 +261,7 @@ export const testRule = <ThrowOnError extends boolean = false>(options: Options<
 /**
  * List Tags
  */
-export const listTags = <ThrowOnError extends boolean = false>(options?: Options<ListTagsData, ThrowOnError>): RequestResult<ListTagsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListTagsResponses, unknown, ThrowOnError>({ url: '/api/tags', ...options });
+export const listTags = <ThrowOnError extends boolean = false>(options?: Options<ListTagsData, ThrowOnError>): RequestResult<ListTagsResponses, ListTagsErrors, ThrowOnError> => (options?.client ?? client).get<ListTagsResponses, ListTagsErrors, ThrowOnError>({ url: '/api/tags', ...options });
 
 /**
  * Rename Tag
@@ -213,7 +283,7 @@ export const deleteTag = <ThrowOnError extends boolean = false>(options: Options
 /**
  * List Recurring
  */
-export const listRecurring = <ThrowOnError extends boolean = false>(options?: Options<ListRecurringData, ThrowOnError>): RequestResult<ListRecurringResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ListRecurringResponses, unknown, ThrowOnError>({ url: '/api/recurring', ...options });
+export const listRecurring = <ThrowOnError extends boolean = false>(options?: Options<ListRecurringData, ThrowOnError>): RequestResult<ListRecurringResponses, ListRecurringErrors, ThrowOnError> => (options?.client ?? client).get<ListRecurringResponses, ListRecurringErrors, ThrowOnError>({ url: '/api/recurring', ...options });
 
 /**
  * Set Recurring Status
@@ -230,4 +300,4 @@ export const setRecurringStatus = <ThrowOnError extends boolean = false>(options
 /**
  * Reset Data
  */
-export const resetData = <ThrowOnError extends boolean = false>(options?: Options<ResetDataData, ThrowOnError>): RequestResult<ResetDataResponses, unknown, ThrowOnError> => (options?.client ?? client).delete<ResetDataResponses, unknown, ThrowOnError>({ url: '/api/data', ...options });
+export const resetData = <ThrowOnError extends boolean = false>(options?: Options<ResetDataData, ThrowOnError>): RequestResult<ResetDataResponses, ResetDataErrors, ThrowOnError> => (options?.client ?? client).delete<ResetDataResponses, ResetDataErrors, ThrowOnError>({ url: '/api/data', ...options });

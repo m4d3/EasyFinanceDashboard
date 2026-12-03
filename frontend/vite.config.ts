@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { fileURLToPath } from "node:url"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
@@ -12,4 +13,6 @@ export default defineConfig({
     host: "127.0.0.1", port: 5173, strictPort: true,
     proxy: { "/api": process.env.API_ORIGIN || "http://127.0.0.1:8120" },
   },
+  // Every test file starts in English, whatever language the machine running it is set to.
+  test: { setupFiles: ["./src/vitest.setup.ts"] },
 })
